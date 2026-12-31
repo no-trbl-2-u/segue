@@ -1,0 +1,190 @@
+import numpy as np
+import pytest
+
+from segue import cli, rulings, store
+from segue.stages import chapters
+
+PL = "local-test"
+
+
+@pytest.fixture(autouse=True)
+def dirs(tmp_path, monkeypatch):
+    monkeypatch.setenv("SEGUE_DATA_DIR", str(tmp_path / "data"))
+    profiles = tmp_path / "profiles"
+    profiles.mkdir()
+    (profiles / "default.md").write_text("```toml\n```\n", encoding="utf-8")
+    monkeypatch.setenv("SEGUE_PROFILES_DIR", str(profiles))
+
+
+def make(n, clusters=2, no_print=(), dependable=True, long=()):
+    """n tracks; track i belongs to cluster i % clusters."""
+    rng = np.random.default_rng(1)
+    tracks = []
+    for i in range(n):
+        video_id = f"v{i:03d}"
+        c = i % clusters
+        vector = np.zeros(16)
+        vector[c] = 1.0
+        vector += rng.normal(0, 0.05, 16)
+        window = {"key": "C major", "key_margin": 0.2 if dependable else 0.0, "tempo_bpm": 100.0,
+                  "pulse": 2.0 if dependable else 0.1, "loudness_db": -30.0 + 8 * c + rng.random(),
+                  "brightness_hz": 500.0 * (c + 1) + rng.random()}
+        store.write_json(store.track_file(video_id), {
+            "video_id": video_id, "duration_s": 2000 if i in long else 200, "whole": window,
+            "fingerprint": None if i in no_print else (vector / np.linalg.norm(vector)).tolist(),
+        })
+        tracks.append({"video_id": video_id, "title": f"Song \u00e9 {i}", "channel": "c",
+                       "duration_s": 200, "position": i})
+    store.write_json(store.playlist_file(PL), {"playlist_id": PL, "title": "T", "tracks": tracks})
+
+
+def path():
+    return store.playlist_dir(PL) / "chapters.json"
+
+
+def run(*flags):
+    assert cli.main(["chapters", PL, *flags]) == 0
+    return store.read_json(path())
+
+
+def members(doc):
+    return {c["id"]: c["tracks"] for c in doc["chapters"]}
+
+
+def everyone(doc):
+    return sorted(i for c in doc["chapters"] for i in c["tracks"])
+
+
+def test_two_clusters_and_identical_reruns(capsys):
+    make(40)
+    first = run()
+    text = path().read_bytes()
+    assert first["features"] == "fingerprint" and first["next_chapter"] == 3
+    assert members(first)["ch01"] == [f"v{i:03d}" for i in range(0, 40, 2)]
+    summary = first["chapters"][0]["summary"]
+    assert summary["tracks"] == 20 and summary["clear_beat"] == 20 and len(summary["typical"]) == 3
+    assert "Song ? " in capsys.readouterr().out
+    run()
+    assert path().read_bytes() == text
+    path().unlink()
+    run()
+    assert path().read_bytes() == text
+
+
+def test_no_fingerprints_and_nothing_dependable():
+    make(30, no_print=range(30), dependable=False)
+    doc = run()
+    assert doc["features"] == "measurements"
+    assert everyone(doc) == [f"v{i:03d}" for i in range(30)]
+    assert all(c["summary"]["clear_key"] == 0 == c["summary"]["clear_beat"] for c in doc["chapters"])
+
+
+def test_one_track_without_fingerprint_gets_a_chapter():
+    make(20, no_print={7})
+    doc = run()
+    assert doc["features"] == "fingerprint" and len(everyone(doc)) == 20
+    assert "v007" in everyone(doc)
+
+
+def test_small_playlist_is_one_chapter_and_count():
+    make(15, clusters=3)
+    assert len(run()["chapters"]) == 1
+    doc = run("--regroup", "--count", "3")
+    assert len(doc["chapters"]) == 3
+    assert [c["id"] for c in doc["chapters"]] == ["ch02", "ch03", "ch04"]  # ids never reused
+    with pytest.raises(SystemExit, match="--count"):
+        run("--count", "2")
+
+
+def test_large_groups_are_split():
+    make(90, clusters=1)
+    doc = run()
+    assert all(len(c["tracks"]) <= 40 for c in doc["chapters"]) and len(everyone(doc)) == 90
+
+
+def test_group_returns_row_indices():
+    make(20)
+    ms = [store.load_measurement(f"v{i:03d}") for i in range(20)]
+    mode, X, F = chapters.features(ms)
+    assert chapters.group(X, F, mode) == [list(range(0, 20, 2)), list(range(1, 20, 2))]
+    space, rows = chapters.means(X, F, [[0, 2], [1]])
+    assert space == "fingerprint" and rows.shape == (2, 16)
+
+
+@pytest.mark.parametrize("regroup", [False, True])
+def test_owner_rename_merge_move_survive(regroup):
+    make(80, clusters=4)
+    doc = run()
+    assert len(doc["chapters"]) == 4
+    run("--merge", "ch01,ch02")
+    run("--rename", "ch03:Dark", "--owner")
+    run("--move", "ch03:v000", "--said", "goes with the dark ones")
+    doc = run(*(["--regroup"] if regroup else []))
+    got = members(doc)
+    assert set(f"v{i:03d}" for i in range(1, 80, 4)) <= set(got["ch01"])
+    assert "v000" in got["ch03"] and "v000" not in got["ch01"]
+    named = next(c for c in doc["chapters"] if c["id"] == "ch03")
+    assert (named["name"], named["name_by"], named["locked"]) == ("Dark", "owner", True)
+    assert len(everyone(doc)) == 80
+    assert rulings.load(PL)["rulings"][0]["said"] == "goes with the dark ones"
+    with pytest.raises(SystemExit, match="owner named ch03"):
+        run("--rename", "ch03:Other")
+
+
+def test_move_replaces_ruling_and_merge_rewrites_it():
+    make(40)
+    run()
+    run("--move", "ch02:v000")
+    doc = run("--move", "parked:v000")
+    assert "v000" not in everyone(doc)
+    doc = run("--move", "ch02:v000")
+    assert "v000" in members(doc)["ch02"]
+    assert [r["chapter"] for r in rulings.load(PL)["rulings"]] == ["ch02"]
+    doc = run("--merge", "ch01,ch02")
+    assert list(members(doc)) == ["ch01"] and len(everyone(doc)) == 40
+    assert rulings.load(PL)["rulings"][0]["chapter"] == "ch01"
+
+
+def test_locked_chapter_survives_regroup():
+    make(60, clusters=3)
+    before = members(run("--lock", "ch02"))["ch02"]
+    doc = run("--regroup")
+    assert members(doc)["ch02"] == before
+    assert [c["id"] for c in doc["chapters"]] == ["ch02", "ch04", "ch05"]
+    doc = run("--unlock", "ch02")
+    assert not any(c["locked"] for c in doc["chapters"])
+
+
+def test_new_long_and_excluded_tracks_on_default_run():
+    make(40)
+    run()
+    make(42, long={1})
+    data = rulings.load(PL)
+    rulings.save(PL, rulings.add(data, "exclude", ["v003"], "no"))
+    doc = run()
+    assert len(doc["chapters"]) == 2
+    assert {"v040"} <= set(members(doc)["ch01"]) and "v041" in members(doc)["ch02"]
+    assert not {"v001", "v003"} & set(everyone(doc))
+
+
+@pytest.mark.parametrize("flags", [
+    ["--rename", "ch09:X"], ["--merge", "ch01,ch09"], ["--move", "ch09:v000"],
+    ["--lock", "ch09"], ["--unlock", "ch09"], ["--profile", "ch09:default"],
+])
+def test_unknown_chapter_writes_nothing(flags):
+    make(40)
+    run()
+    text = path().read_bytes()
+    with pytest.raises(SystemExit, match="ch09"):
+        run("--move", "ch02:v000", *flags)
+    assert path().read_bytes() == text and rulings.load(PL)["rulings"] == []
+
+
+def test_profiles():
+    make(20)
+    doc = run("--profile", "parked:default", "--profile", "ch01:default", "--profile", "default")
+    assert doc["parked_profile"] == "default" and doc["chapters"][0]["profile"] == "default"
+    doc["chapters"][0]["profile"] = "ghost"
+    store.write_json(path(), doc)
+    with pytest.raises(SystemExit, match="ghost"):
+        run()

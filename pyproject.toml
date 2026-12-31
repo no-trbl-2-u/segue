@@ -5,7 +5,14 @@ description = "Talk to an agent to curate, create and edit playlists, ordered by
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
-    "yt-dlp",
+    "yt-dlp[default]",
+    "librosa",
+    "numpy",
+    "scikit-learn",
+    "google-api-python-client",
+    "google-auth-oauthlib",
+    "torch",
+    "transformers",
 ]
 
 [project.scripts]
@@ -20,3 +27,11 @@ build-backend = "hatchling.build"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }

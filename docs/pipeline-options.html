@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>segue: three pipeline architectures</title>
+<style>
+  :root {
+    --bg: #f6f5f1; --panel: #ffffff; --ink: #1d1c1a; --quiet: #6a675f; --line: #d9d5cb;
+    --you: #b45309; --you-bg: #fdf3e3;
+    --agent: #1d4ed8; --agent-bg: #e8effd;
+    --engine: #0f766e; --engine-bg: #e2f4f1;
+    --sub: #7c3aed; --sub-bg: #f0e9fd;
+    --yt: #b91c1c; --yt-bg: #fde8e8;
+    --done: #15803d; --done-bg: #e3f5e8;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #15161a; --panel: #1e2026; --ink: #ecebe7; --quiet: #a09d95; --line: #363943;
+      --you: #f5b25c; --you-bg: #3a2c16;
+      --agent: #8fb0ff; --agent-bg: #1c2742;
+      --engine: #5fd1c5; --engine-bg: #12312e;
+      --sub: #c3a5ff; --sub-bg: #2b2145;
+      --yt: #ff9a9a; --yt-bg: #401c1c;
+      --done: #7ddc98; --done-bg: #16331f;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1280px; margin: 0 auto; padding: 32px 20px 56px; }
+  h1 { font-size: 26px; margin: 0 0 6px; }
+  h2 { font-size: 18px; margin: 0 0 2px; }
+  h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--quiet); margin: 22px 0 8px; }
+  p { margin: 0 0 10px; }
+  .lead { color: var(--quiet); max-width: 860px; }
+  code { font: 12.5px/1.4 ui-monospace, "Cascadia Code", Consolas, monospace; }
+
+  .legend { display: flex; flex-wrap: wrap; gap: 8px 14px; margin: 18px 0 26px; }
+  .chip { display: inline-block; font-size: 11.5px; font-weight: 700; letter-spacing: .04em;
+    text-transform: uppercase; padding: 2px 8px; border-radius: 999px; }
+  .legend .pair { display: inline-flex; align-items: center; gap: 8px; }
+  .legend span.note { font-size: 13px; color: var(--quiet); }
+  .you    { color: var(--you);    background: var(--you-bg); }
+  .agent  { color: var(--agent);  background: var(--agent-bg); }
+  .engine { color: var(--engine); background: var(--engine-bg); }
+  .sub    { color: var(--sub);    background: var(--sub-bg); }
+  .yt     { color: var(--yt);     background: var(--yt-bg); }
+  .done   { color: var(--done);   background: var(--done-bg); }
+
+  .cols { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; align-items: start; }
+  @media (max-width: 980px) { .cols { grid-template-columns: 1fr; } }
+  .col { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px 16px 16px; }
+  .col.pick { border: 2px solid var(--agent); }
+  .tag { font-size: 12.5px; color: var(--quiet); margin-bottom: 14px; min-height: 38px; }
+
+  .step { position: relative; border: 1px solid var(--line); border-left-width: 4px; border-radius: 10px;
+    padding: 9px 12px 10px; margin-bottom: 22px; background: var(--panel); }
+  .step:not(:last-child)::after { content: ""; position: absolute; left: 50%; bottom: -23px; height: 22px;
+    border-left: 2px solid var(--line); }
+  .step:not(:last-child)::before { content: ""; position: absolute; left: calc(50% - 4px); bottom: -23px;
+    border: 5px solid transparent; border-top-color: var(--line); border-bottom: 0; z-index: 1; }
+  .step.s-done::before, .step.s-done::after { display: none; }
+  .step .who { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
+  .step .n { font-size: 11.5px; color: var(--quiet); }
+  .step b { display: block; font-size: 14.5px; }
+  .step small { display: block; font-size: 12.5px; color: var(--quiet); }
+  .step code { display: block; margin-top: 5px; color: var(--ink); opacity: .85; word-break: break-word; }
+  .step.s-you    { border-left-color: var(--you); background: var(--you-bg); }
+  .step.s-agent  { border-left-color: var(--agent); }
+  .step.s-engine { border-left-color: var(--engine); }
+  .step.s-sub    { border-left-color: var(--sub); background: var(--sub-bg); }
+  .step.s-yt     { border-left-color: var(--yt); }
+  .step.s-done   { border-left-color: var(--done); background: var(--done-bg); }
+  .gate { font-size: 10.5px; font-weight: 700; letter-spacing: .08em; color: var(--you); margin-left: 6px; }
+
+  ul { margin: 0; padding-left: 18px; }
+  li { margin-bottom: 4px; font-size: 13.5px; }
+  .pm li::marker { color: var(--quiet); }
+
+  table { border-collapse: collapse; width: 100%; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 12px; overflow: hidden; font-size: 13.5px; }
+  th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 12.5px; color: var(--quiet); }
+  tr:last-child td { border-bottom: 0; }
+  .section { margin-top: 36px; }
+  .shared { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+  .shared div { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font-size: 13.5px; }
+  .shared b { display: block; }
+  .rec { background: var(--agent-bg); border-radius: 12px; padding: 16px 18px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Three pipeline architectures for the DJ agent</h1>
+  <p class="lead">Each column runs from &ldquo;Hey DJ, I want to start a new playlist&rdquo; to a finished, curated
+  YouTube playlist. The steps you see are nearly the same in all three. What differs is <b>where control lives</b>:
+  in one agent following a skill, in a crew of agents, or in the engine itself. Nothing here is built yet;
+  each column ends with what we would build.</p>
+
+  <div class="legend">
+    <span class="pair"><span class="chip you">You</span><span class="note">your turn; GATE = nothing continues without your approval</span></span>
+    <span class="pair"><span class="chip agent">DJ agent</span><span class="note">Claude Code, talking to you</span></span>
+    <span class="pair"><span class="chip sub">Helper agent</span><span class="note">a separate Claude with its own memory</span></span>
+    <span class="pair"><span class="chip engine">Engine</span><span class="note">the <code>segue</code> program on your PC</span></span>
+    <span class="pair"><span class="chip yt">YouTube</span><span class="note">Google's API</span></span>
+  </div>
+
+  <div class="cols" id="cols"></div>
+
+  <div class="section">
+    <h2>Side by side</h2>
+    <h3>Estimates of relative size and cost, not measurements</h3>
+    <table>
+      <tr><th></th><th>A: One agent, one skill</th><th>B: DJ agent with a crew</th><th>C: Engine-run with checkpoints</th></tr>
+      <tr><td><b>Who keeps track of progress</b></td><td>The conversation</td><td>The DJ agent's conversation</td><td>A state file the engine owns</td></tr>
+      <tr><td><b>Gates are enforced by</b></td><td>The skill's instructions</td><td>The skill's instructions</td><td>Code: the engine refuses to continue</td></tr>
+      <tr><td><b>Close the session mid-playlist</b></td><td>A new session pieces it together from files</td><td>Same as A, plus helper work in flight is lost</td><td>Any session resumes at the exact step</td></tr>
+      <tr><td><b>Build size</b></td><td>1x</td><td>About 1.4x</td><td>About 1.5x</td></tr>
+      <tr><td><b>Claude usage per playlist</b></td><td>Medium</td><td>Highest: every helper reads its own context</td><td>Lowest: the agent only handles gates</td></tr>
+      <tr><td><b>Research quality</b></td><td>Good, but it fills the main conversation</td><td>Best: a fresh agent does nothing else</td><td>Same as A unless a researcher is added</td></tr>
+      <tr><td><b>Handles odd requests</b></td><td>Best: the agent improvises</td><td>Good</td><td>Weakest: off-script steps need new stages</td></tr>
+    </table>
+  </div>
+
+  <div class="section">
+    <h2>Shared engine under all three</h2>
+    <h3>Runs on your PC, $0, audio never leaves it</h3>
+    <div class="shared">
+      <div><b>Ingest</b><code>yt-dlp</code> downloads audio to <code>cache/audio/</code></div>
+      <div><b>Measure</b>librosa and <code>ffmpeg</code>: key, tempo, loudness, brightness, plus a fingerprint model</div>
+      <div><b>Sound profiles</b><code>profiles/&lt;genre&gt;.md</code>: how this genre is sequenced and which measurements count</div>
+      <div><b>Chapters and order</b>grouping by fingerprint, then lowest seam cost inside each chapter</div>
+      <div><b>Rulings</b>your pins, vetoes and moves, saved and re-applied on every reorder</div>
+      <div><b>Write-back</b>Google's YouTube API, with a snapshot and a read-back check</div>
+    </div>
+  </div>
+
+  <div class="section rec">
+    <h2>Recommendation: A's single agent on C's rails</h2>
+    <p>Build the engine with C's state file and code-enforced gates, and drive it with one DJ agent as in A.
+    Take one piece from B: a researcher helper for the sound-profile step, because research is the one job
+    that clearly benefits from a fresh context.</p>
+    <p>Reasons: a playlist takes days of on-and-off attention, so resuming must be exact; the gates protect your
+    real playlists, so code should enforce them; and your budget favours the lowest Claude usage. Confidence is
+    medium. I would switch to plain A if the first playlists finish in one sitting, and toward B if candidate
+    hunting turns out to be the slow part.</p>
+  </div>
+</main>
+
+<script>
+const P = [
+  { id: "A", name: "A: One agent, one skill", pick: false,
+    tag: "One Claude Code conversation follows a /new-playlist skill and runs engine commands step by step.",
+    steps: [
+      ["you", "Hey DJ, start a new playlist", "You give seed tracks, a vibe in words, or a pile of links.", ""],
+      ["agent", "Short intake interview", "Length, mood, what to avoid.", ".claude/skills/new-playlist/"],
+      ["engine", "Download and measure", "", "segue ingest → segue measure"],
+      ["agent", "Sound profile: reuse or research", "Researches the genre in this same conversation if no profile fits.", "profiles/<genre>.md"],
+      ["you", "Approve the sound profile", "You correct how this genre should flow.", "", true],
+      ["agent", "Find and rank candidates", "Searches, downloads, measures, ranks by fit.", "segue suggest"],
+      ["you", "Accept or reject each candidate", "Loops with the step above until the playlist is long enough.", "", true],
+      ["engine", "Chapters, order, report", "", "segue chapters → order → report"],
+      ["you", "Approve the order", "Your rulings are saved and the engine reorders.", "", true],
+      ["yt", "Create the playlist on YouTube", "Adds tracks in order, then reads it back.", "segue apply"],
+      ["done", "Finished, curated playlist", "", ""],
+    ],
+    build: ["Engine commands: ingest, measure, suggest, chapters, order, report, apply, restore",
+            "One skill holding the whole workflow, including how to research a genre",
+            "The profiles folder and its file format"],
+    plus: ["Least to build; first playlist soonest", "The agent can improvise around odd requests"],
+    minus: ["Research and a long candidate hunt fill one conversation", "Gates rely on the agent following instructions"] },
+
+  { id: "B", name: "B: DJ agent with a crew", pick: false,
+    tag: "The DJ agent only talks to you and hands jobs to helper agents that each work in a fresh context.",
+    steps: [
+      ["you", "Hey DJ, start a new playlist", "You give seed tracks, a vibe in words, or a pile of links.", ""],
+      ["agent", "Intake interview, then hand out jobs", "The DJ agent keeps its own conversation short.", ".claude/skills/new-playlist/"],
+      ["engine", "Download and measure", "", "segue ingest → segue measure"],
+      ["sub", "Researcher writes the sound profile", "Reads up on the genre and nothing else.", ".claude/agents/researcher.md"],
+      ["you", "Approve the sound profile", "You correct how this genre should flow.", "", true],
+      ["sub", "Scouts find candidates in parallel", "Each searches, downloads and measures; can run on a cheaper model.", ".claude/agents/scout.md"],
+      ["you", "Accept or reject each candidate", "Loops with the scouts until the playlist is long enough.", "", true],
+      ["engine", "Chapters, order, report", "", "segue chapters → order → report"],
+      ["sub", "Critic checks the order", "Compares it with the profile and flags weak seams before you see it.", ".claude/agents/critic.md"],
+      ["you", "Approve the order", "Your rulings are saved and the engine reorders.", "", true],
+      ["yt", "Create the playlist on YouTube", "Adds tracks in order, then reads it back.", "segue apply"],
+      ["done", "Finished, curated playlist", "", ""],
+    ],
+    build: ["Everything in A",
+            "Three helper definitions: researcher, scout, critic",
+            "Hand-off formats: what each helper is told and what it must return"],
+    plus: ["Deepest research; an independent check on the order", "Candidate hunting runs in the background"],
+    minus: ["Highest Claude usage", "Detail is lost at every hand-off; more to tune", "Parallel helpers plus measuring compete for this PC's memory"] },
+
+  { id: "C", name: "C: Engine-run with checkpoints", pick: false,
+    tag: "The engine owns the pipeline. It runs stages until it needs you; the agent explains and records your answer.",
+    steps: [
+      ["you", "Hey DJ, start a new playlist", "You give seed tracks, a vibe in words, or a pile of links.", ""],
+      ["agent", "Open a playlist project", "Creates a folder with a state file listing every stage and gate.", "segue new <name> → state.json"],
+      ["engine", "Run until a gate", "Downloads and measures, then stops at the profile gate.", "segue next"],
+      ["agent", "Sound profile: reuse or research", "The engine will not continue until a profile exists and is approved.", "profiles/<genre>.md"],
+      ["you", "Approve the sound profile", "Your approval is written to the state file.", "segue approve profile", true],
+      ["engine", "Find and rank candidates", "Runs the candidate stage and stops for your verdicts.", "segue next"],
+      ["you", "Accept or reject each candidate", "Each verdict is recorded; the stage repeats until long enough.", "segue rule", true],
+      ["engine", "Chapters, order, report", "", "segue next"],
+      ["you", "Approve the order", "Your rulings are saved and the engine reorders.", "segue approve order", true],
+      ["yt", "Create the playlist on YouTube", "The engine refuses to write unless the approval is on record.", "segue next"],
+      ["done", "Finished, curated playlist", "", ""],
+    ],
+    build: ["Everything in A's engine",
+            "Pipeline state: new, next, status, approve, rule",
+            "Gates checked in code before any stage or write",
+            "A thinner skill: read the state, explain, collect the ruling"],
+    plus: ["Any session, on any day, resumes at the exact step", "Gates cannot be skipped by a forgetful agent", "Lowest Claude usage"],
+    minus: ["More engine code before the first playlist", "A fixed sequence; unusual requests need a new stage"] },
+];
+const WHO = { you: "You", agent: "DJ agent", engine: "Engine", sub: "Helper agent", yt: "Engine → YouTube", done: "Done" };
+const esc = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+document.getElementById("cols").innerHTML = P.map(p => `
+  <section class="col${p.pick ? " pick" : ""}">
+    <h2>${p.name}</h2>
+    <div class="tag">${p.tag}</div>
+    ${p.steps.map(([who, title, detail, code, gate], i) => `
+      <div class="step s-${who}">
+        <div class="who"><span><span class="chip ${who === "yt" ? "yt" : who}">${WHO[who]}</span>${gate ? '<span class="gate">GATE</span>' : ""}</span><span class="n">${i + 1}</span></div>
+        <b>${title}</b>
+        ${detail ? `<small>${detail}</small>` : ""}
+        ${code ? `<code>${esc(code)}</code>` : ""}
+      </div>`).join("")}
+    <h3>What we build</h3>
+    <ul>${p.build.map(x => `<li>${x}</li>`).join("")}</ul>
+    <h3>Gains</h3>
+    <ul class="pm">${p.plus.map(x => `<li>${x}</li>`).join("")}</ul>
+    <h3>Costs</h3>
+    <ul class="pm">${p.minus.map(x => `<li>${x}</li>`).join("")}</ul>
+  </section>`).join("");
+</script>
+</body>
+</html>

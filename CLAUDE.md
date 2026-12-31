@@ -30,7 +30,7 @@ uv run segue --help     # engine stages
 uv run pytest           # tests (single process; do not add parallel workers above 4)
 ```
 
-`yt-dlp` needs `--js-runtimes node` for YouTube.
+`yt-dlp` needs `--js-runtimes node` for YouTube; the `yt-dlp[default]` dependency supplies the rest.
 
 ## Layout
 
