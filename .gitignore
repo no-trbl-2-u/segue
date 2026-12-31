@@ -1,0 +1,18 @@
+# Downloaded audio never enters the repository.
+cache/
+
+# Playlist contents, measurements and rulings stay local until the owner
+# decides whether to publish them (PLAN.md, open question 1).
+data/
+
+# Local settings (playlist URLs) and Google credentials.
+segue.local.toml
+secrets/
+client_secret*.json
+token*.json
+
+# Python
+.venv/
+__pycache__/
+*.egg-info/
+.pytest_cache/

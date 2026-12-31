@@ -1,0 +1,11 @@
+# Defaults for every playlist. Per-PC settings (playlist URLs) go in
+# segue.local.toml, which is not committed.
+
+[measure]
+edge_seconds = 20        # length of the intro and outro windows compared at a seam
+
+[order]
+park_over_minutes = 15   # longer tracks go to the end of the playlist
+
+[pilot]
+size = 20                # tracks in the pilot run before a full playlist

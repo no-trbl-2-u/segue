@@ -1,0 +1,22 @@
+[project]
+name = "segue"
+version = "0.0.1"
+description = "Talk to an agent to curate, create and edit playlists, ordered by measured sound."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "yt-dlp",
+]
+
+[project.scripts]
+segue = "segue.cli:main"
+
+[dependency-groups]
+dev = ["pytest"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
