@@ -250,11 +250,11 @@ uv run segue apply <name> <code> --new "Title"
 - When adding to an existing playlist, an unavailable video stops the run. Agree with the owner to `--reject` it, then get the new code approved.
 - Report success only when the engine says it read the playlist back and it matches. On `MISMATCH`, stop and show the owner the message, with the undo command if it printed one.
 - `uv run segue restore <playlist>` returns to the order from before the latest apply began, even if that apply took several runs, and re-adds the tracks it removed where YouTube still allows. Tracks added since stay, at the end. It writes at once, with no dry run, so ask first. `--snapshot "<file>"` picks another saved order; `--max-units` applies here too.
-- Not yet seen against real YouTube: how it reports a private or deleted video, a playlist not sorted "Manual", a real out-of-quota error, and signing in again after 7 days. If one happens, show the owner the exact message.
+- Not yet seen against real YouTube: how it reports a private or deleted video, a playlist not sorted "Manual", and signing in again after 7 days. If one happens, show the owner the exact message.
 
 ### The copy test
 
-Needed once before the first write to any original playlist. Look for `COPY TEST PASSED` in `data/playlists/*/log.md`. If it is absent, explain why and ask the owner to approve each write as usual. `data/test-playlists.txt` lists test playlists already made on the owner's account.
+Needed once before the first write to any original playlist. Look for `COPY TEST PASSED` in `data/playlists/*/log.md`. If it is absent, explain why and ask the owner to approve each write as usual.
 
 1. `ingest write-test --tracks` with about 20 links to tracks already measured and tagged. Then `chapters write-test`, `order`, `report`, and `apply write-test <code> --new "segue write test"`. The profiles in use must be approved.
 2. The owner sets the new playlist to Unlisted. Ingest its URL and run `chapters`.
