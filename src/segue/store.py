@@ -171,6 +171,23 @@ def load_track(video_id: str) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+def track_name(video_id: str, listed: str | None = None) -> str:
+    """How every stage shows a track: "Artist - Title" from its record, else the listing title, else the id."""
+    record = load_track(video_id) or {}
+    if record.get("artist") and record.get("title"):
+        return f"{record['artist']} - {record['title']}"
+    return listed or video_id
+
+
+def track_names(tracks: list[dict]) -> dict[str, str]:
+    """{video id: track_name} for a playlist's listed tracks, in their order."""
+    names: dict[str, str] = {}
+    for track in tracks:
+        if track["video_id"] not in names:
+            names[track["video_id"]] = track_name(track["video_id"], track.get("title"))
+    return names
+
+
 def load_measurement(video_id: str) -> dict | None:
     """The track record if it holds measurements, else None."""
     record = load_track(video_id)

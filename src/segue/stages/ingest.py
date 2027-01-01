@@ -11,13 +11,25 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from segue import naming, store
+from segue import config, naming, store, youtube
 
 _GONE = {"[Private video]", "[Deleted video]", "[Unavailable video]"}
 _STOP = "if more than 10% of tracks fail to download, pause and find another way to get audio."
 _WATCH = "https://www.youtube.com/watch?v="
 _BATCH = 10  # links per yt-dlp process when fetching details
 MAX_SOURCE_TAGS = 20
+STOP_CODE = 3  # more than 10% of the tracks failed
+BOT_CHECK_HELP = (
+    "YouTube is rate-limiting this computer after many downloads; this usually clears in some hours.\n"
+    "Instead, the owner can let yt-dlp use their browser's YouTube login by setting\n"
+    'cookies_from_browser = "<browser>" under [ingest] in segue.local.toml. That ties the downloads\n'
+    "to their account, so it is their decision."
+)
+_SIGN_IN_HELP = (
+    "no saved Google sign-in, so the YouTube API cannot be used. To make one (it opens a browser; "
+    "see docs/google-setup.md):\n"
+    '  uv run python -c "from segue import youtube; youtube.connect()"'
+)
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -40,7 +52,11 @@ def _yt_dlp(*args: str):
     """Run the project's own yt-dlp and return the finished process."""
     import subprocess
 
-    command = [sys.executable, "-m", "yt_dlp", "--js-runtimes", "node", "--encoding", "utf-8", *args]
+    command = [sys.executable, "-m", "yt_dlp", "--js-runtimes", "node", "--encoding", "utf-8"]
+    browser = config.load().get("ingest", {}).get("cookies_from_browser")
+    if browser:
+        command += ["--cookies-from-browser", browser]
+    command += args
     return subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace")
 
 
@@ -50,6 +66,40 @@ def _reason(stderr: str) -> str:
     errors = [line for line in lines if line.startswith("ERROR:")]
     text = (errors or lines or ["yt-dlp failed without a message"])[-1]
     return text.removeprefix("ERROR:").strip()[:200]
+
+
+def _bot_check(reason: str) -> bool:
+    return "not a bot" in reason
+
+
+class _SignedIn:
+    """The YouTube API through the saved sign-in, as a second source. Never opens a browser."""
+
+    def __init__(self) -> None:
+        self._client = None
+        self._off = False
+
+    def client(self):
+        if self._client is None and not self._off:
+            self._off = True
+            if not youtube.token_file().exists():
+                print(_SIGN_IN_HELP)
+            else:
+                try:
+                    self._client = youtube.connect(interactive=False)
+                    self._off = False
+                except youtube.Stop as error:
+                    print(_ascii(f"{error}\n{_SIGN_IN_HELP}"))
+        return self._client
+
+    def details(self, video_ids: list[str]) -> dict[str, dict]:
+        if not video_ids or self.client() is None:
+            return {}
+        try:
+            return self.client().video_details(video_ids)
+        except youtube.Stop as error:
+            print(_ascii(f"the YouTube API could not describe the videos: {error}"))
+            return {}
 
 
 def _info(url: str, *flags: str) -> tuple[dict | None, str]:
@@ -74,10 +124,35 @@ def _track(video_id: str, info: dict, position: int) -> dict:
     }
 
 
-def _list_playlist(url: str) -> tuple[str, list[dict], dict[str, str]]:
+def _list_signed_in(playlist_id: str, client) -> tuple[str, list[dict], dict[str, str]]:
+    ids = [item["video_id"] for item in client.list_items(playlist_id)]
+    found = client.video_details(list(dict.fromkeys(ids)))
+    tracks, gone = [], {}
+    for position, video_id in enumerate(ids):
+        info = found.get(video_id)
+        if info is None:
+            info = {"title": "[Unavailable video]"}
+            gone[video_id] = "unavailable on YouTube"
+        tracks.append(_track(video_id, info, position))
+    return client.playlist_title(playlist_id), tracks, gone
+
+
+def _list_playlist(url: str, playlist_id: str, api: _SignedIn) -> tuple[str, list[dict], dict[str, str]]:
     info, reason = _info(url, "--flat-playlist")
     if info is None:
-        raise SystemExit(f"segue: could not list the playlist: {reason}")
+        error = f"segue: could not list the playlist: {reason}"
+        if _bot_check(reason):
+            error += "\n" + BOT_CHECK_HELP
+        elif "does not exist" not in reason:
+            raise SystemExit(error)
+        if api.client() is None:
+            raise SystemExit(error)
+        try:
+            listing = _list_signed_in(playlist_id, api.client())
+        except youtube.Stop as stop:
+            raise SystemExit(f"{error}\nthe signed-in YouTube API could not either: {stop}") from None
+        print("listed with the signed-in YouTube API (yt-dlp could not list this playlist).")
+        return listing
     tracks, gone = [], {}
     for position, entry in enumerate(e for e in info.get("entries") or [] if e and e.get("id")):
         tracks.append(_track(entry["id"], entry, position))
@@ -98,6 +173,35 @@ def _list_links(urls: list[str]) -> tuple[list[dict], dict[str, str]]:
             video_id = info["id"]
         tracks.append(_track(video_id, info or {}, position))
     return tracks, gone
+
+
+def _links(urls: list[str], api: _SignedIn) -> tuple[list[dict], dict[str, str], dict[str, dict]]:
+    """_list_links, asking the API about the links yt-dlp could not look up.
+
+    Returns the tracks, the lookups that still failed, and what the API supplied.
+    """
+    tracks, failed = _list_links(urls)
+    found = api.details(list(failed))
+    for track in tracks:
+        if track["video_id"] in found:
+            track.update(_track(track["video_id"], found[track["video_id"]], track["position"]))
+            failed.pop(track["video_id"], None)
+    return tracks, failed, found
+
+
+def _fill(tracks: list[dict], infos: dict[str, dict]) -> None:
+    """Fill the listing's blanks from a description just fetched, else from the track record."""
+    for track in tracks:
+        record = store.load_track(track["video_id"]) or {}
+        info = infos.get(track["video_id"]) or {}
+        artist, title = record.get("artist"), record.get("title")
+        if not track.get("title"):
+            saved = f"{artist} - {title}" if artist and title else title
+            track["title"] = info.get("title") or saved or ""
+        if not track.get("channel"):
+            track["channel"] = info.get("channel") or info.get("uploader") or record.get("channel") or ""
+        if not track.get("duration_s"):
+            track["duration_s"] = int(info.get("duration") or record.get("duration_s") or 0)
 
 
 def _merge(*lists: list[dict]) -> list[dict]:
@@ -143,9 +247,10 @@ def _details(info: dict, video_id: str) -> dict:
     }
 
 
-def _fetch_details(video_ids: list[str]) -> dict[str, dict]:
-    """yt-dlp's description of each video that could be fetched."""
+def _fetch_details(video_ids: list[str]) -> tuple[dict[str, dict], dict[str, str]]:
+    """yt-dlp's description of each video that could be fetched, and why the others could not."""
     found: dict[str, dict] = {}
+    reasons: dict[str, str] = {}
     for start in range(0, len(video_ids), _BATCH):
         batch = video_ids[start:start + _BATCH]
         print(f"fetching details {start + 1}-{start + len(batch)} of {len(video_ids)}", flush=True)
@@ -161,16 +266,16 @@ def _fetch_details(video_ids: list[str]) -> dict[str, dict]:
         for video_id in batch:
             if video_id not in found:
                 mine = [e for e in errors if e.startswith("ERROR:") and video_id in e]
-                reason = _reason("\n".join(mine) or result.stderr)
+                reason = reasons[video_id] = _reason("\n".join(mine) or result.stderr)
                 print(_ascii(f"no details for {video_id}: {reason}"), file=sys.stderr, flush=True)
-    return found
+    return found, reasons
 
 
 def _named(track: dict, record: dict, info: dict | None = None) -> dict:
     """The name keys for a track: kept if already recorded, else derived."""
     keys = ("artist", "title", "name_source")
     source = record.get("name_source")
-    if source == "owner" or (source and info is None):
+    if source == "owner" or (source and info is None and record.get("title")):
         return {key: record.get(key) or "" for key in keys}
     title = track.get("title") or (info or {}).get("title") or ""
     channel = record.get("channel") or track.get("channel") or ""
@@ -179,25 +284,41 @@ def _named(track: dict, record: dict, info: dict | None = None) -> dict:
     return dict(zip(keys, naming.artist_and_title(title, channel, info)))
 
 
-def _describe_tracks(tracks: dict[str, dict], skip: dict[str, str], fetch: bool) -> None:
-    """Write each track's details, name and current file name to its record."""
+def _describe_tracks(tracks: dict[str, dict], skip: dict[str, str], fetch: bool, api: _SignedIn,
+                     known: dict[str, dict]) -> tuple[dict[str, dict], dict[str, str], set[str]]:
+    """Write each track's details, name and current file name to its record.
+
+    yt-dlp is asked first, as only it gives artist, track and album; the API
+    (`known` holds what it has already said) is the second source. Returns every
+    description used, why tracks are still without one, and the API's ids.
+    """
     records = {v: store.load_track(v) or {} for v in tracks if v not in skip}
-    found = _fetch_details([v for v, r in records.items() if not r.get("details_at")]) if fetch else {}
+    wanted = [v for v, r in records.items() if not r.get("details_at")]
+    found, reasons = _fetch_details(wanted) if fetch else ({}, {})
+    spare = {v: known[v] for v in wanted if v in known and v not in found}
+    spare |= api.details([v for v in reasons if v not in spare])
     for video_id, record in records.items():
         track, info = tracks[video_id], found.get(video_id)
+        second = spare.get(video_id)
         fields: dict = {}
         if info is not None:
             channel = info.get("channel") or info.get("uploader") or track.get("channel") or ""
             fields = {**_details(info, video_id), "channel": channel}
+        elif second is not None:
+            # no details_at: a later run still asks yt-dlp for artist and album
+            fields = {"channel": second.get("channel") or record.get("channel") or "",
+                      "source_tags": _details(second, video_id)["source_tags"]}
         elif not record.get("channel"):
             fields = {"channel": track.get("channel") or ""}
         fields.setdefault("url", record.get("url") or _WATCH + video_id)
-        fields |= _named(track, {**record, **fields}, info)
+        fields |= _named(track, {**record, **fields}, info or second)
         path = store.audio_path(video_id)
         if path is not None:
             fields["audio_file"] = path.name
         if any(key not in record or record[key] != value for key, value in fields.items()):
             store.update_track(video_id, fields)
+    reasons = {v: r for v, r in reasons.items() if v not in spare}
+    return {**spare, **found}, reasons, set(spare)
 
 
 def _index() -> dict[str, str]:
@@ -298,24 +419,29 @@ def run(args: argparse.Namespace) -> int:
         return _correct(tracks, *args.name) if args.name else _rename(tracks, args.dry_run)
     path = store.playlist_file(playlist_id)
     previous = store.read_json(path) if path.exists() else {}
+    api = _SignedIn()
+    lookups: dict[str, str] = {}  # tracks yt-dlp (and the API) could not look up
+    supplied: dict[str, dict] = {}  # what the API said about the links
 
     if args.sources:
         if url or previous.get("url"):
             raise SystemExit("segue: --from builds a local playlist; give it a new name")
         sources = [store.load_playlist(store.resolve_playlist(n)[0])["tracks"] for n in args.sources]
         title = previous.get("title") or playlist_id
-        linked, failed = _list_links(args.tracks or [])
+        linked, failed, supplied = _links(args.tracks or [], api)
+        lookups = dict(failed)
         tracks = _merge(previous.get("tracks", []), *sources, linked)
     elif args.tracks:
         if url:
             raise SystemExit("segue: --tracks builds a local playlist; give it a name, not a playlist URL")
         title = previous.get("title") or playlist_id
-        tracks, failed = _list_links(args.tracks)
+        tracks, failed, supplied = _links(args.tracks, api)
+        lookups = dict(failed)
         tracks = _keep_added(tracks, previous.get("tracks", []))
     else:
         url = url or previous.get("url")
         if url:
-            title, tracks, failed = _list_playlist(url)
+            title, tracks, failed = _list_playlist(url, playlist_id, api)
             tracks = _keep_added(tracks, previous.get("tracks", []))
         else:  # a local playlist: fetch whatever is still missing
             playlist = store.load_playlist(playlist_id)
@@ -333,6 +459,8 @@ def run(args: argparse.Namespace) -> int:
         "tracks": tracks,
     }
 
+    _fill(tracks, supplied)
+
     def save() -> None:
         entries = [{"video_id": v, "reason": r} for v, r in failed.items()]
         store.write_json(path, {**playlist, "failed": entries})
@@ -345,7 +473,9 @@ def run(args: argparse.Namespace) -> int:
         if missing:
             store.audio_dir().mkdir(parents=True, exist_ok=True)
         for number, video_id in enumerate(missing, 1):
-            print(f"downloading {number}/{len(missing)}: {video_id}", flush=True)
+            listed = next(t["title"] for t in tracks if t["video_id"] == video_id)
+            name = store.track_name(video_id, listed)
+            print(_ascii(f"downloading {number}/{len(missing)}: {name} [{video_id}]"), flush=True)
             reason = _download(video_id)
             if reason is None:
                 downloaded += 1
@@ -356,17 +486,30 @@ def run(args: argparse.Namespace) -> int:
     by_id: dict[str, dict] = {}
     for track in tracks:
         by_id.setdefault(track["video_id"], track)
-    _describe_tracks(by_id, failed, fetch=not args.no_details)
+    infos, reasons, spare = _describe_tracks(by_id, failed, not args.no_details, api, supplied)
+    _fill(tracks, infos)
+    save()
+    if spare or supplied:
+        print(f"details for {len(spare | set(supplied))} tracks came from the signed-in YouTube API "
+              "(yt-dlp could not fetch them).")
+    unknown = {v: r for v, r in {**lookups, **reasons}.items() if v not in infos}
 
     still_missing = sum(store.audio_path(v) is None for v in ids)
+    broke = f" ({len(failed)} failed)" if failed else ""
     print(
         f"{len(ids)} tracks listed, {len(cached)} already cached, {downloaded} downloaded now, "
-        f"{len(failed)} failed, {still_missing} still missing."
+        f"{still_missing} audio missing{broke}, {len(unknown)} details unavailable."
     )
+    names = store.track_names(tracks)
     for video_id, reason in failed.items():
-        print(f"  failed {video_id}: {reason}".encode("ascii", "replace").decode())
+        print(_ascii(f"  failed {names.get(video_id, video_id)} [{video_id}]: {reason}"))
+    for video_id, reason in unknown.items():
+        if video_id not in failed:
+            print(_ascii(f"  details unavailable for {names.get(video_id, video_id)} [{video_id}]: {reason}"))
+    if any(_bot_check(r) for r in [*failed.values(), *unknown.values()]):
+        print(BOT_CHECK_HELP)
 
     if len(failed) * 10 > len(ids):
         print(f"STOP: {len(failed)} of {len(ids)} tracks failed. PLAN.md stop condition: \"{_STOP}\"")
-        return 3
+        return STOP_CODE
     return 0

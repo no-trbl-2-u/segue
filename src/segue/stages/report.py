@@ -105,7 +105,7 @@ def render(proposal: dict, playlist: dict, measurements: dict, rulings_data: dic
     tracks = {t["video_id"]: t for t in playlist["tracks"]}
 
     def title(video_id: str) -> str:
-        return tracks.get(video_id, {}).get("title") or video_id
+        return store.track_name(video_id, tracks.get(video_id, {}).get("title"))
 
     def seconds(video_id: str) -> float:
         return (measurements.get(video_id, {}).get("duration_s")
@@ -185,7 +185,7 @@ def render(proposal: dict, playlist: dict, measurements: dict, rulings_data: dic
     failures = [f for f in playlist.get("failed", []) if f["video_id"] not in tracks]
     if failures:
         lines += ["Failed and not in the playlist:", ""]
-        lines += [f"- {f['video_id']}: {_cell(f['reason'])}" for f in failures] + [""]
+        lines += [f"- {_cell(title(f['video_id']))}: {_cell(f['reason'])}" for f in failures] + [""]
 
     lines += ["## Your rulings", ""]
     if not rulings_data["rulings"]:

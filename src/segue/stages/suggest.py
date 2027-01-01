@@ -4,9 +4,11 @@ Nothing joins a playlist without `--accept`. State lives in
 data/playlists/<id>/candidates.json:
 
     {"candidates": [{"video_id", "title", "channel", "duration_s", "query",
-                     "target", "fit", "nearest": [ids], "status", "found_at"}]}
+                     "target", "fit", "nearest": [ids], "status", "found_at", "reason"}]}
 
-`status` is "pending", "accepted" or "rejected". A candidate is never offered twice.
+`status` is "pending", "accepted", "rejected" or "failed" (no audio; `reason` says
+why). A candidate is never offered twice; only --retry-failed downloads a failed
+one again.
 """
 
 from __future__ import annotations
@@ -34,6 +36,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--reject", action="extend", nargs="+", metavar="ID",
                         help="never offer these again (--reject=ID if it starts with -)")
     parser.add_argument("--list", action="store_true", help="show the pending candidates")
+    parser.add_argument("--retry-failed", action="store_true",
+                        help="with --query: also try failed downloads again")
 
 
 def _ascii(text: str) -> str:
@@ -99,6 +103,8 @@ def _search(queries: list[str], per_query: int, known: set[str], max_seconds: fl
         if info is None:
             errors += 1
             print(_ascii(f"search failed for {query!r}: {reason}"))
+            if ingest._bot_check(reason):
+                print(ingest.BOT_CHECK_HELP)
             continue
         for entry in info.get("entries") or []:
             video_id = (entry or {}).get("id")
@@ -116,15 +122,21 @@ def _search(queries: list[str], per_query: int, known: set[str], max_seconds: fl
     return found
 
 
-def _fetch_and_measure(playlist_id: str, found: list[dict]) -> None:
-    """Download and measure through the public commands, using a helper playlist."""
+def _fetch_and_measure(playlist_id: str, found: list[dict]) -> tuple[int, dict[str, str]]:
+    """Download and measure through the public commands, using a helper playlist.
+
+    Returns ingest's exit code and why each download failed.
+    """
     from segue import cli
 
     helper = f"{playlist_id}--candidates"
     urls = [ingest._WATCH + c["video_id"] for c in found]
     # A nonzero result means some tracks failed; the others are still usable.
-    cli.main(["ingest", helper, "--tracks", *urls])
+    code = cli.main(["ingest", helper, "--tracks", *urls])
     cli.main(["measure", helper])
+    path = store.playlist_file(helper)
+    failed = store.read_json(path).get("failed", []) if path.exists() else []
+    return code, {f["video_id"]: f["reason"] for f in failed}
 
 
 def _print_pending(playlist: dict, candidates: list[dict]) -> None:
@@ -133,15 +145,14 @@ def _print_pending(playlist: dict, candidates: list[dict]) -> None:
     if not pending:
         print("no pending candidates.")
         return
-    titles = {c["video_id"]: c["title"] for c in candidates}
-    titles.update({t["video_id"]: t.get("title") or "" for t in playlist["tracks"]})
+    titles = store.track_names([*playlist["tracks"], *candidates])
     print(f"{len(pending)} pending candidates (fit: 1.00 is the closest):")
     print(f"{'fit':>5}  {'id':<11}  {'len':>5}  {'title':<50}  nearest track")
     for c in pending:
         fit = "-" if c["fit"] is None else f"{c['fit']:.2f}"
         length = f"{c['duration_s'] // 60}:{c['duration_s'] % 60:02d}"
-        nearest = titles.get(c["nearest"][0]) or c["nearest"][0] if c["nearest"] else "-"
-        print(_ascii(f"{fit:>5}  {c['video_id']:<11}  {length:>5}  {c['title'][:50]:<50}  {nearest[:40]}"))
+        nearest = titles.get(c["nearest"][0]) or store.track_name(c["nearest"][0]) if c["nearest"] else "-"
+        print(_ascii(f"{fit:>5}  {c['video_id']:<11}  {length:>5}  {store.track_name(c['video_id'], c['title'])[:50]:<50}  {nearest[:40]}"))
 
 
 def _verdicts(playlist: dict, accept: list[str], reject: list[str]) -> int:
@@ -154,6 +165,10 @@ def _verdicts(playlist: dict, accept: list[str], reject: list[str]) -> int:
     both = sorted(set(accept) & set(reject))
     if both:
         raise SystemExit(f"segue: both accepted and rejected: {' '.join(both)}; nothing was changed.")
+
+    broken = [v for v in accept if by_id[v]["status"] == "failed"]
+    if broken:
+        raise SystemExit(f"segue: never downloaded: {' '.join(broken)}; nothing was changed.")
 
     # Rejecting an earlier acceptance takes the added track out again.
     tracks = [t for t in playlist["tracks"] if not (t.get("added") and t["video_id"] in reject)]
@@ -182,6 +197,8 @@ def run(args: argparse.Namespace) -> int:
     playlist_id, _ = store.resolve_playlist(args.playlist)
     playlist = store.load_playlist(playlist_id)
     verdict = bool(args.accept or args.reject)
+    if args.retry_failed and not args.query:
+        raise SystemExit("segue: --retry-failed only goes with --query.")
     if sum((bool(args.query), verdict, args.list)) != 1:
         raise SystemExit("segue: give one of --query, --accept/--reject or --list.")
     if verdict:
@@ -194,28 +211,46 @@ def run(args: argparse.Namespace) -> int:
         raise SystemExit("segue: --per-query must be at least 1.")
     label, targets = _target(playlist, args)  # fail before searching if there is nothing to compare with
     known = {t["video_id"] for t in playlist["tracks"]}
-    known |= {c["video_id"] for c in _read_candidates(playlist_id)}
+    earlier = _read_candidates(playlist_id)
+    known |= {c["video_id"] for c in earlier}
     max_seconds = config.load()["order"]["park_over_minutes"] * 60
     found = _search(args.query, args.per_query, known, max_seconds)
+    if args.retry_failed:
+        keys = ("video_id", "title", "channel", "duration_s", "query")
+        found += [{k: c[k] for k in keys} for c in earlier if c["status"] == "failed"]
 
     new: list[dict] = []
+    broken: list[dict] = []
+    code = 0
     if found:
-        _fetch_and_measure(playlist_id, found)
+        code, reasons = _fetch_and_measure(playlist_id, found)
         now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         for track in found:
             video_id = track["video_id"]
+            entry = {**track, "target": label, "fit": None, "nearest": [], "status": "pending",
+                     "found_at": now}
             if store.audio_path(video_id) is None:
-                print(f"could not download {video_id}; a later search may offer it again.")
+                reason = reasons.get(video_id, "no audio file appeared")
+                broken.append({**entry, "status": "failed", "reason": reason})
                 continue
             fingerprint = _fingerprint(video_id)
-            fit, nearest = (None, []) if fingerprint is None else fit_to(fingerprint, targets)
-            new.append({**track, "target": label, "fit": fit, "nearest": nearest,
-                        "status": "pending", "found_at": now})
+            if fingerprint is not None:
+                entry["fit"], entry["nearest"] = fit_to(fingerprint, targets)
+            new.append(entry)
     # Read again: verdicts may have been given while this run was downloading.
-    candidates = _read_candidates(playlist_id)
+    fresh = {c["video_id"]: c for c in [*new, *broken]}
+    candidates = [fresh.pop(c["video_id"], c) if c["status"] == "failed" else c
+                  for c in _read_candidates(playlist_id)]
     recorded = {c["video_id"] for c in candidates}
-    candidates += [c for c in new if c["video_id"] not in recorded]
+    candidates += [c for v, c in fresh.items() if v not in recorded]
     store.write_json(_candidates_file(playlist_id), {"candidates": candidates})
+    if broken:
+        print(f"{len(broken)} could not be downloaded (not tried again without --retry-failed):")
+        for c in broken:
+            name = store.track_name(c["video_id"], c["title"])
+            print(_ascii(f"  {name} [{c['video_id']}]: {c['reason']}"))
+        if any(ingest._bot_check(c["reason"]) for c in broken):
+            print(ingest.BOT_CHECK_HELP)
     print(f"{len(new)} new candidates.")
     _print_pending(playlist, candidates)
-    return 0
+    return ingest.STOP_CODE if code == ingest.STOP_CODE else 0

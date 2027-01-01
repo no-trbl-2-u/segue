@@ -348,12 +348,14 @@ def _ascii(text: str) -> str:
     return text.encode("ascii", "replace").decode()
 
 
-def _print_rulings(data: dict) -> None:
+def _print_rulings(data: dict, names: dict[str, str]) -> None:
     if not data["rulings"]:
         print("No rulings.")
     for r in data["rulings"]:
         chapter = f" {r['chapter']}" if r.get("chapter") else ""
         print(_ascii(f"{r['id']} {r['type']}{chapter} {','.join(r['tracks'])}  \"{r.get('said', '')}\""))
+        for video_id in r["tracks"]:
+            print(_ascii(f"    {video_id}  {names.get(video_id) or store.track_name(video_id)}"))
 
 
 def _add_rule(data: dict, text: str, said: str) -> None:
@@ -367,10 +369,10 @@ def _add_rule(data: dict, text: str, said: str) -> None:
 
 def run(args) -> int:
     playlist_id = store.resolve_playlist(args.playlist)[0]
-    store.load_playlist(playlist_id)
+    playlist = store.load_playlist(playlist_id)
     data = rulings.load(playlist_id)
     if args.rules:
-        _print_rulings(data)
+        _print_rulings(data, store.track_names(playlist["tracks"]))
         return 0
     for ruling_id in args.unrule:
         rulings.remove(data, ruling_id)

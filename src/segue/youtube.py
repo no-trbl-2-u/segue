@@ -1,7 +1,8 @@
 """Write-back to YouTube: move planning, snapshots and a thin API client.
 
-The client has five calls (list_items, move_item, delete_item, create_playlist,
-add_item) so tests can swap in a fake. Positions are 0-based; a move is "remove,
+The client has five calls for writing back (list_items, move_item, delete_item,
+create_playlist, add_item) and two that only ingest uses (playlist_title,
+video_details), so tests can swap in a fake. Positions are 0-based; a move is "remove,
 then insert at position" (the docs do not say so; seen live). Every write is
 followed by a read-back.
 """
@@ -9,6 +10,7 @@ followed by a read-back.
 from __future__ import annotations
 
 import json
+import re
 import time
 from bisect import bisect_left
 from collections import Counter
@@ -167,8 +169,14 @@ def describe(playlist_id: str, video_ids: list[str]) -> str:
     path = store.playlist_file(playlist_id)
     tracks = store.read_json(path)["tracks"] if path.exists() else []
     titles = {t["video_id"]: t["title"] for t in tracks}
-    lines = (f"  {titles.get(v, '(title unknown)')} [{v}]" for v in video_ids)
+    lines = (f"  {store.track_name(v, titles.get(v))} [{v}]" for v in video_ids)
     return "\n".join(lines).encode("ascii", "replace").decode()
+
+
+def _listed_titles(playlist_id: str) -> dict[str, str]:
+    path = store.playlist_file(playlist_id)
+    tracks = store.read_json(path)["tracks"] if path.exists() else []
+    return {t["video_id"]: t.get("title") or "" for t in tracks}
 
 
 # --- snapshots ----------------------------------------------------------------
@@ -278,8 +286,10 @@ def reorder(
         print("to be removed from the playlist:")
         print(describe(playlist_id, going))
     if dry_run:
+        titles = _listed_titles(playlist_id)
         for (video_id, _), position in moves:
-            print(f"  move {video_id} to position {position + 1}")
+            name = store.track_name(video_id, titles.get(video_id))
+            print(f"  move {name} [{video_id}] to position {position + 1}".encode("ascii", "replace").decode())
         print("dry run: nothing was written.")
         return []
     check_units(units, max_units)
@@ -340,11 +350,12 @@ def reorder(
     except YouTubeError as error:
         when = " tomorrow" if isinstance(error, QuotaExceeded) else ""
         raise Stop(
-            f"stopped after {done} of {changes} changes: {error}\n"
+            f"stopped after {done} of {changes} changes ({done * WRITE_UNITS} quota units used): {error}\n"
             f"Run `{resume}` again{when} to continue.\n{undo}"
         ) from None
 
     close_snapshot(snapshot if code else unfinished_snapshot(playlist_id))
+    print(f"used {done * WRITE_UNITS} quota units.")
     print(f"done: read the playlist back and it matches {target_name}.")
     return skipped
 
@@ -427,6 +438,29 @@ class YouTubeClient:
             if not token:
                 return items
 
+    def playlist_title(self, playlist_id: str) -> str:
+        page = self._execute(self._service.playlists().list(part="snippet", id=playlist_id))
+        return next((item["snippet"]["title"] for item in page.get("items", [])), "")
+
+    def video_details(self, video_ids: list[str]) -> dict[str, dict]:
+        """{video id: {title, channel, duration, tags}}; videos YouTube will not show are left out.
+
+        The keys are the ones yt-dlp uses. One call (1 quota unit) per 50 ids.
+        """
+        found: dict[str, dict] = {}
+        for start in range(0, len(video_ids), 50):
+            batch = video_ids[start:start + 50]
+            page = self._execute(self._service.videos().list(part="snippet,contentDetails", id=",".join(batch)))
+            for item in page.get("items", []):
+                snippet = item.get("snippet", {})
+                found[item["id"]] = {
+                    "title": snippet.get("title") or "",
+                    "channel": snippet.get("channelTitle") or "",
+                    "duration": _seconds(item.get("contentDetails", {}).get("duration") or ""),
+                    "tags": snippet.get("tags") or [],
+                }
+        return found
+
     def move_item(self, playlist_id: str, item_id: str, video_id: str, position: int) -> None:
         snippet = {**_snippet(playlist_id, video_id), "position": position}
         self._execute(
@@ -446,18 +480,29 @@ class YouTubeClient:
         return self._execute(self._service.playlistItems().insert(part="snippet", body=body))["id"]
 
 
+def _seconds(duration: str) -> int:
+    """An ISO 8601 duration such as PT1H2M3S in seconds; 0 if it cannot be read."""
+    match = re.fullmatch(r"P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?", duration)
+    days, hours, minutes, seconds = (int(part or 0) for part in match.groups()) if match else (0, 0, 0, 0)
+    return ((days * 24 + hours) * 60 + minutes) * 60 + seconds
+
+
 def _snippet(playlist_id: str, video_id: str) -> dict:
     return {"playlistId": playlist_id, "resourceId": {"kind": "youtube#video", "videoId": video_id}}
 
 
-def _credentials():
+def token_file() -> Path:
+    """Where the saved sign-in is kept."""
+    return config.ROOT / "secrets" / "token.json"
+
+
+def _credentials(interactive: bool = True):
     from google.auth.exceptions import RefreshError
     from google.auth.transport.requests import Request
     from google.oauth2.credentials import Credentials
     from google_auth_oauthlib.flow import InstalledAppFlow
 
-    secrets = config.ROOT / "secrets"
-    client_secret, token = secrets / "client_secret.json", secrets / "token.json"
+    client_secret, token = config.ROOT / "secrets" / "client_secret.json", token_file()
     creds = Credentials.from_authorized_user_file(str(token), SCOPES) if token.exists() else None
     if creds and creds.valid:
         return creds
@@ -465,9 +510,13 @@ def _credentials():
         try:
             creds.refresh(Request())
         except RefreshError:
+            if not interactive:
+                raise Stop("the saved Google sign-in no longer works (it expires after 7 days).") from None
             print("the saved Google sign-in no longer works (it expires after 7 days); signing in again.")
             creds = None
     if not creds or not creds.valid:
+        if not interactive:
+            raise Stop("there is no usable saved Google sign-in.")
         if not client_secret.exists():
             raise Stop(f"{client_secret} is missing; follow docs/google-setup.md.")
         print("opening your browser to sign in to Google...")
@@ -477,11 +526,12 @@ def _credentials():
     return creds
 
 
-def connect() -> YouTubeClient:
+def connect(interactive: bool = True) -> YouTubeClient:
+    """A signed-in client. With `interactive` false, raise Stop rather than open a browser."""
     from google.auth.exceptions import GoogleAuthError
     from googleapiclient.discovery import build
 
     try:
-        return YouTubeClient(build("youtube", "v3", credentials=_credentials()))
+        return YouTubeClient(build("youtube", "v3", credentials=_credentials(interactive)))
     except (OSError, GoogleAuthError) as error:
         raise YouTubeError(f"could not sign in to Google ({type(error).__name__}: {error})") from error

@@ -91,7 +91,7 @@ def test_small_playlist_is_one_chapter_and_count():
     assert len(run()["chapters"]) == 1
     doc = run("--regroup", "--count", "3")
     assert len(doc["chapters"]) == 3
-    assert [c["id"] for c in doc["chapters"]] == ["ch02", "ch03", "ch04"]  # ids never reused
+    assert [c["id"] for c in doc["chapters"]] == ["ch01", "ch02", "ch03"]  # numbered afresh
     with pytest.raises(SystemExit, match="--count"):
         run("--count", "2")
 
@@ -150,7 +150,7 @@ def test_locked_chapter_survives_regroup():
     before = members(run("--lock", "ch02"))["ch02"]
     doc = run("--regroup")
     assert members(doc)["ch02"] == before
-    assert [c["id"] for c in doc["chapters"]] == ["ch02", "ch04", "ch05"]
+    assert [c["id"] for c in doc["chapters"]] == ["ch01", "ch02", "ch03"]  # ch02 stays, the rest fill in
     doc = run("--unlock", "ch02")
     assert not any(c["locked"] for c in doc["chapters"])
 
@@ -268,3 +268,25 @@ def test_stale_profile_name(capsys):
     assert doc["default_profile"] == "default"
     assert (doc["chapters"][0]["profile"], doc["chapters"][0]["profile_by"]) == ("beatless", "owner")
     assert doc["chapters"][1]["profile"] == "default"
+
+
+def test_regroup_skips_ids_that_rulings_name():
+    make(40)
+    run()
+    run("--move", "ch02:v000")
+    gone = ["v000", *(f"v{i:03d}" for i in range(1, 40, 2))]
+    rulings.save(PL, rulings.add(rulings.load(PL), "exclude", gone, "no"))
+    run()  # ch02 is now empty and goes, but r1 still names it
+    doc = run("--regroup", "--count", "2")
+    assert list(members(doc)) == ["ch01", "ch03"]
+
+
+def test_move_to_the_chapter_it_is_in_saves_nothing(capsys):
+    make(40, long={2})
+    run()
+    text = path().read_bytes()
+    capsys.readouterr()
+    run("--move", "ch01:v000", "--move", "parked:v002", "--said", "x")
+    out = capsys.readouterr().out
+    assert "already in ch01 (Chapter 1); nothing changes." in out and "already parked" in out
+    assert path().read_bytes() == text and rulings.load(PL)["rulings"] == []

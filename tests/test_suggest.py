@@ -78,7 +78,8 @@ def test_search_filters_measures_and_ranks(monkeypatch, capsys):
     assert [u.split("v=")[1] for u in runner.commands[0][3:]] == ["near", "far", "noprint", "gone"]
     assert runner.commands[1] == ["measure", "mine--candidates"]
     found = candidates()
-    assert set(found) == {"near", "far", "noprint"}
+    assert set(found) == {"near", "far", "noprint", "gone"}
+    assert found["gone"]["status"] == "failed" and found["gone"]["reason"]
     assert found["near"]["fit"] == pytest.approx(2 / 5 ** 0.5, abs=1e-4)
     assert found["near"]["nearest"] == ["a", "b", "c"]
     assert found["far"]["fit"] == 0 and found["noprint"]["fit"] is None
@@ -141,3 +142,32 @@ def test_exactly_one_mode():
     for extra in ([], ["--list", "--accept", "a"]):
         with pytest.raises(SystemExit):
             cli.main(["suggest", "mine", *extra])
+
+
+def test_failed_downloads_are_remembered_and_stop(monkeypatch, capsys):
+    runner = Fake(monkeypatch, [entry("n1")], {"n1": X}, undownloadable={"n1"})
+    real = cli.main
+
+    def main(argv=None):
+        code = real(argv)
+        if argv[0] == "ingest":
+            reason = "Sign in to confirm you're not a bot"
+            store.write_json(store.playlist_file(argv[1]),
+                             {"failed": [{"video_id": "n1", "reason": reason}]})
+            return ingest.STOP_CODE
+        return code
+
+    monkeypatch.setattr(cli, "main", main)
+    assert cli.main(["suggest", "mine", "--query", "q"]) == ingest.STOP_CODE
+    out = capsys.readouterr().out
+    assert "Title n1 [n1]: Sign in" in out and "rate-limiting" in out
+    assert candidates()["n1"]["status"] == "failed"
+    with pytest.raises(SystemExit, match="never downloaded"):
+        cli.main(["suggest", "mine", "--accept", "n1"])
+    runner.commands.clear()
+    assert cli.main(["suggest", "mine", "--query", "q"]) == 0
+    assert runner.commands == []
+    monkeypatch.setattr(cli, "main", real)
+    runner.undownloadable.clear()
+    assert cli.main(["suggest", "mine", "--query", "q", "--retry-failed"]) == 0
+    assert candidates()["n1"]["status"] == "pending"

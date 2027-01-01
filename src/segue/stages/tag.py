@@ -16,6 +16,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                       help="tags the owner does not want on a track")
     what.add_argument("--list", action="store_true", help="print each track's tags and the counts")
     parser.add_argument("--force", action="store_true", help="tag again even if nothing changed")
+    parser.add_argument("--all", action="store_true", help="with --list: also show the uploader's tags")
 
 
 def _ascii(text: str) -> str:
@@ -49,25 +50,28 @@ def _edit(titles: dict[str, str], values: list[str], adding: bool) -> int:
     return 0
 
 
-def _list(titles: dict[str, str]) -> int:
+def _list(titles: dict[str, str], everything: bool) -> int:
     records = []
     for video_id, title in titles.items():
         record = store.load_track(video_id) or {}
         records.append(record)
-        print(_ascii(f"{video_id}  {title}: {', '.join(record.get('tags') or []) or '-'}"))
+        shown = (record.get("tags") or []) if everything else tags._own(record)
+        print(_ascii(f"{video_id}  {title}: {', '.join(shown) or '-'}"))
     print()
-    for tag, count in tags.counts(records):
+    for tag, count in tags.counts(records, uploader_tags=everything):
         print(_ascii(f"{count:4d}  {tag}"))
+    if not everything:
+        print("the uploader's own tags are hidden; --all shows them.")
     return 0
 
 
 def run(args: argparse.Namespace) -> int:
     playlist = store.load_playlist(store.resolve_playlist(args.playlist)[0])
-    titles = {t["video_id"]: t.get("title") or t["video_id"] for t in playlist["tracks"]}
+    titles = store.track_names(playlist["tracks"])
     if args.add or args.drop:
         return _edit(titles, args.add or args.drop, adding=bool(args.add))
     if args.list:
-        return _list(titles)
+        return _list(titles, args.all)
 
     vocabulary = tags.load_vocabulary()
     park_minutes = config.load()["order"]["park_over_minutes"]

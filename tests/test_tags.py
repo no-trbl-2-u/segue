@@ -245,3 +245,12 @@ def test_list_is_ascii(capsys):
     assert cli.main(["tag", "p", "--list"]) == 0
     out = capsys.readouterr().out
     assert out.isascii() and "Song ? a: beatless" in out and "   1  clear-key" in out
+
+
+def test_list_hides_uploader_tags_unless_all(capsys):
+    save()
+    store.update_track("a", {"tags": ["dark", "vlog"], "tag_sources": {"owner": ["dark"], "source": ["vlog"]}})
+    assert cli.main(["tag", "p", "--list"]) == 0
+    assert "vlog" not in capsys.readouterr().out
+    assert cli.main(["tag", "p", "--list", "--all"]) == 0
+    assert "vlog" in capsys.readouterr().out

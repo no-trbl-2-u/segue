@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from segue import cli, store
+from segue import cli, config, store, youtube
 
 URL = "https://www.youtube.com/playlist?list=PLtest"
 
@@ -80,7 +80,7 @@ def test_lists_and_downloads_only_missing(monkeypatch, capsys):
     assert playlist["title"] == "Test list" and playlist["url"] == URL
     assert [t["position"] for t in playlist["tracks"]] == [0, 1, 2]
     assert playlist["failed"] == []
-    assert "3 tracks listed, 1 already cached, 2 downloaded now, 0 failed, 0 still missing." in capsys.readouterr().out
+    assert "3 tracks listed, 1 already cached, 2 downloaded now, 0 audio missing, 0 details unavailable." in capsys.readouterr().out
 
 
 def test_no_download_and_limit(monkeypatch):
@@ -267,3 +267,107 @@ def test_damaged_index_stops_renaming(monkeypatch):
     with pytest.raises(SystemExit, match="damaged"):
         cli.main(["ingest", URL, "--rename"])
     assert (store.audio_dir() / "v0.opus").exists()
+
+
+BOT = "Sign in to confirm you're not a bot"
+
+
+class FakeApi:
+    """Stands in for the signed-in YouTube client."""
+
+    def __init__(self, monkeypatch, videos, items=()):
+        self.videos, self.items, self.asked = videos, list(items), []
+        youtube.token_file().write_text("{}", encoding="utf-8")
+
+        def connect(interactive=True):
+            assert not interactive
+            return self
+
+        monkeypatch.setattr(youtube, "connect", connect)
+
+    def video_details(self, ids):
+        self.asked.append(list(ids))
+        return {v: self.videos[v] for v in ids if v in self.videos}
+
+    def list_items(self, playlist_id):
+        return [{"item_id": f"i{n}", "video_id": v} for n, v in enumerate(self.items)]
+
+    def playlist_title(self, playlist_id):
+        return "Private list"
+
+
+def blocked(monkeypatch, message):
+    """yt-dlp that can download but cannot look anything up."""
+    runner = fake(monkeypatch, count=0)
+
+    def run(command, **kwargs):
+        if "-J" in command or "--dump-json" in command:
+            ids = [a.split("v=")[1] for a in command if "v=" in a]
+            return runner.done(code=1, error="".join(f"ERROR: [youtube] {v}: {message}\n" for v in ids)
+                               or f"ERROR: [youtube:tab] PLtest: {message}")
+        return runner(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    return runner
+
+
+def test_failed_lookups_are_filled_from_the_record_and_counted(monkeypatch, capsys):
+    blocked(monkeypatch, BOT)
+    cache("abc")
+    store.update_track("abc", {"artist": "Band", "title": "Song", "channel": "Chan", "duration_s": 61.4,
+                               "name_source": "title-split"})
+    assert cli.main(["ingest", "seeds", "--tracks", "https://youtu.be/abc"]) == 0
+    track = saved("seeds")["tracks"][0]
+    assert (track["title"], track["channel"], track["duration_s"]) == ("Band - Song", "Chan", 61)
+    assert store.load_track("abc")["title"] == "Song"
+    out = capsys.readouterr().out
+    assert "0 audio missing, 1 details unavailable." in out and "0 failed" not in out
+    assert "details unavailable for Band - Song [abc]" in out
+    assert "rate-limiting" in out and "no saved Google sign-in" in out
+
+
+def test_api_is_the_second_source_for_details(monkeypatch, capsys):
+    runner = blocked(monkeypatch, BOT)
+    api = FakeApi(monkeypatch, {"abc": {"title": "Band - Song", "channel": "Chan", "duration": 90,
+                                        "tags": ["Slow Music"]}})
+    assert cli.main(["ingest", "seeds", "--tracks", "https://youtu.be/abc"]) == 0
+    assert runner.downloads == ["abc"] and api.asked == [["abc"]]
+    assert saved("seeds")["tracks"][0]["duration_s"] == 90
+    record = store.load_track("abc")
+    assert (record["artist"], record["title"], record["source_tags"]) == ("Band", "Song", ["slow-music"])
+    assert "details_at" not in record
+    out = capsys.readouterr().out
+    assert "signed-in YouTube API" in out and "0 details unavailable." in out
+
+
+def test_private_playlist_is_listed_signed_in(monkeypatch, capsys):
+    blocked(monkeypatch, "YouTube said: The playlist does not exist.")
+    with pytest.raises(SystemExit, match="could not list"):
+        cli.main(["ingest", URL, "--no-download"])
+    assert "no saved Google sign-in" in capsys.readouterr().out
+    FakeApi(monkeypatch, {"a": {"title": "One - Two", "channel": "C", "duration": 10, "tags": []}},
+            items=["a", "hidden"])
+    assert cli.main(["ingest", URL, "--no-download"]) == 3  # one of two is unavailable
+    playlist = saved()
+    assert playlist["title"] == "Private list"
+    assert [t["title"] for t in playlist["tracks"]] == ["One - Two", "[Unavailable video]"]
+    assert [f["video_id"] for f in playlist["failed"]] == ["hidden"]
+    assert "listed with the signed-in YouTube API" in capsys.readouterr().out
+
+
+def test_cookies_from_browser_is_off_unless_set(monkeypatch):
+    runner = fake(monkeypatch, count=1)
+    commands = []
+
+    def run(command, **kwargs):
+        commands.append(command)
+        return runner(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(config, "load", lambda: {})
+    assert cli.main(["ingest", URL, "--no-download"]) == 0
+    assert not any("--cookies-from-browser" in c for c in commands)
+    commands.clear()
+    monkeypatch.setattr(config, "load", lambda: {"ingest": {"cookies_from_browser": "firefox"}})
+    assert cli.main(["ingest", URL]) == 0
+    assert commands and all(c[c.index("--cookies-from-browser") + 1] == "firefox" for c in commands)

@@ -51,11 +51,11 @@ Before any write to the original playlist, two more things must be true: the own
 
 ## Steps: an existing playlist
 
-1. **Ingest** lists the playlist, downloads audio not yet in `cache/`, and fetches each track's artist, title, album, year and uploader tags. The playlist must be public or unlisted, because this step reads YouTube without signing in.
+1. **Ingest** lists the playlist, downloads audio not yet in `cache/`, and fetches each track's artist, title, album, year and uploader tags. This step reads YouTube without signing in. A private playlist still works if there is a saved Google sign-in: ingest then lists it through the YouTube API (1 quota unit per 50 tracks) and says so. Ingest never opens a browser itself. With no sign-in, or an expired one, it prints the command that makes one; that opens the owner's browser, so ask first. Or the owner can set the playlist to Unlisted.
    ```
    uv run segue ingest "<playlist URL>"
    ```
-   Tell the owner how many tracks were found, already cached and failed, with reasons. A line starting `STOP` is a stop condition.
+   Tell the owner how many tracks were found, already cached, missing audio and without details, with reasons. "Details unavailable" means a lookup failed; run the same command again later. A line starting `STOP` is a stop condition.
 2. **Names** (optional). Renaming gives cached audio readable names, `<artist>--<title>.<ext>`; `cache/audio/index.json` maps video ids to file names. Always show the owner the dry run first, and point out names that look wrong (they are often guessed from the video title).
    ```
    uv run segue ingest <playlist> --rename --dry-run
@@ -78,7 +78,9 @@ Before any write to the original playlist, two more things must be true: the own
    ```
    uv run segue chapters <playlist>
    ```
-   Fewer than 16 tracks make one chapter. To try another number, add `--regroup --count 6`; locked chapters, ones with a hand-set profile and ones named in rulings stay as they are.
+   Fewer than 16 tracks make one chapter. To try another number, add `--regroup --count 6`; locked chapters, ones with a hand-set profile and ones named in rulings stay as they are, with their ids. The others are numbered again from ch01, so read the new list before using an id.
+
+   Judge a split by comparing the distinctive tags of neighbouring chapters. It is too coarse if one chapter holds most of the playlist or mixes clearly different distinctive tags: raise `--count`. Chapters of 2 or 3 tracks are too fine: lower it. The engine keeps at least 5 tracks per chapter where it can, so a high count may return fewer.
 6. **Name the chapters** (see below), show them, and ask whether the groups make sense.
 7. **Profile gate:** see "Choosing rules".
 8. **Order and report:**
@@ -106,7 +108,7 @@ Before any write to the original playlist, two more things must be true: the own
    uv run segue suggest <name> --query "artist title song" --query "organ drone track" --like ID1 ID2
    uv run segue suggest <name> --list
    ```
-   Each search downloads and measures up to 8 results (`--per-query N` changes that), so run it in the background. It never adds anything.
+   Each search downloads and measures up to 8 results (`--per-query N` changes that), so run it in the background. It never adds anything. Downloads that fail are listed and remembered, and are only tried again with `--retry-failed` (with `--query`).
 4. Present a few candidates at a time: title, artist, link (`https://www.youtube.com/watch?v=ID`), what it resembles and why you like or doubt it. The owner should listen. Record each answer with `uv run segue suggest <name> --accept ID1 ID2 --reject ID3`. Rejected tracks are never offered again. Rejecting an accepted one takes it back out.
 5. Repeat towards the agreed length, using the rejections to aim better.
 6. Run `tag` again so accepted tracks have tags, then continue at step 5 of the existing-playlist sequence. Finish with `apply --new`.
@@ -152,7 +154,7 @@ Mood and most instrument words cannot be detected reliably. They come from the o
 for id in ID1 ID2 ID3; do uv run segue tag <playlist> --add " $id" melancholic piano; done
 ```
 
-`--drop` works the same way and keeps a tag off. `uv run segue tag <playlist> --list` shows every track's tags and the counts. `--force` tags again even if nothing changed; editing `tags.toml` is noticed without it. After changing tags, run `chapters`, `order` and `report` again.
+`--drop` works the same way and keeps a tag off. `uv run segue tag <playlist> --list` shows every track's tags and the counts; the uploader's tags are hidden unless you add `--all`. `--force` tags again even if nothing changed; editing `tags.toml` is noticed without it. After changing tags, run `chapters`, `order` and `report` again.
 
 ## Reading a track record for the owner
 
@@ -263,9 +265,15 @@ Needed once before the first write to any original playlist. Look for `COPY TEST
 
 When one triggers, stop, tell the owner what happened and offer choices. Do not work around it.
 
-- **More than 10% of a playlist's tracks fail to download.** Ingest prints `STOP`. Find another way to get audio before going on. The same line during `suggest` is about that batch of candidates: one dead upload is normal, but if most fail, stop.
+- **More than 10% of a playlist's tracks fail to download.** Ingest prints `STOP` and exits with code 3; so does `suggest`. Find another way to get audio before going on. The same line during `suggest` is about that batch of candidates: one dead upload is normal, but if most fail, stop.
 - **The owner rejects the chapters twice after tuning.** Stop regrouping. The owner names the chapters they want first; then rename and lock the closest groups with `--owner`, and use `--move` to fill them.
 - **The copy test has not passed.** Nothing is written to an original playlist.
+
+## "Sign in to confirm you're not a bot"
+
+YouTube is rate-limiting this computer after many downloads. Stop searching and downloading, tell the owner, and try again after some hours. Cached tracks can still be measured, ordered and reported.
+
+The other way is `cookies_from_browser = "<browser>"` under `[ingest]` in `segue.local.toml`, which lets yt-dlp use the owner's YouTube login from that browser. It ties the downloads to their account, so it is their decision: never set it without their yes.
 
 ## Progress log
 

@@ -44,8 +44,10 @@ def _create(
     if dry_run:
         units = (len(order) + 1) * youtube.WRITE_UNITS
         print(f"new private playlist {title!r} with {len(order)} tracks, {units} quota units.")
+        names = store.track_names(store.load_playlist(source_id)["tracks"])
         for number, video_id in enumerate(order, 1):
-            print(f"  {number}. {video_id}")
+            name = names.get(video_id) or store.track_name(video_id)
+            print(f"  {number}. {name} [{video_id}]".encode("ascii", "replace").decode())
         print("dry run: nothing was written.")
         return
 
@@ -72,6 +74,7 @@ def _create(
     url = f"https://www.youtube.com/playlist?list={state['new_id']}"
     print(f"adding to {url}")
 
+    created = units // youtube.WRITE_UNITS - len(todo)  # 1 if this run made the playlist
     done = 0
     try:
         for video_id in todo:
@@ -85,10 +88,12 @@ def _create(
         after = youtube.read_back(client, state["new_id"], expected)
     except youtube.YouTubeError as error:
         raise youtube.Stop(
-            f"stopped after adding {done} of {len(todo)} tracks: {error}\n"
+            f"stopped after adding {done} of {len(todo)} tracks "
+            f"({(done + created) * youtube.WRITE_UNITS} quota units used): {error}\n"
             f"The new playlist's id is {state['new_id']}. Run the same command again to continue into it."
         ) from None
     store.write_json(state_file, {**state, "done": True})
+    print(f"used {(done + created) * youtube.WRITE_UNITS} quota units.")
     if skipped:
         print("skipped because YouTube will not add them (unavailable, private or deleted):")
         print(youtube.describe(source_id, skipped))

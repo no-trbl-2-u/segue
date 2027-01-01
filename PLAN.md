@@ -122,7 +122,29 @@ Still unverified against real YouTube: how it reports a private or deleted
 video, how a playlist not sorted "Manual" answers, a real out-of-quota error,
 and signing in again after 7 days.
 
+### Test rounds (2026-12-31)
+
+Three fresh agents ran the workflow on small playlists using only the `dj`
+skill, with the owner's decisions delegated for test playlists.
+
+| Round | Result |
+| --- | --- |
+| Reorder an existing private playlist of 20 in place | Done on YouTube; read-back matched; average seam cost 0.51 to 0.33, 5 weak seams |
+| Create a playlist from a mixed pile of 24 | Done on YouTube; read-back matched; 3 chapters; average seam cost 0.50 to 0.37, 9 weak seams |
+| Grow a playlist from 6 seeds with `suggest` | Blocked: YouTube refused every new download with a bot check after the day's volume. Suggestion quality is still untested |
+
+What the rounds changed: a private playlist is now listed through the
+signed-in API; a failed lookup no longer blanks titles; `suggest` stops with an
+error code and explains the bot check; regrouping numbers chapters from ch01;
+dry runs name tracks and `apply` prints the units it spent.
+
 ### Known gaps
+
+- After many downloads in a day YouTube can refuse new ones with a bot check.
+  It usually clears in hours. The opt-in `cookies_from_browser` setting in
+  `segue.local.toml` is the owner's decision.
+- Nobody has judged any order by ear yet. Seam cost went down in every test,
+  but whether a lower cost sounds better is unproven.
 
 - Sound tags are limited to two (`organ`, `synth-pad`). Mood and most
   instrument tags need the owner.
@@ -136,7 +158,8 @@ and signing in again after 7 days.
 - Reports show titles, not video ids, so two uploads of one song look alike.
 - `apply --new` on a long playlist can take more than one day's allowance; it
   resumes when the same command is run again.
-- A candidate whose download failed can be suggested again.
+- A candidate whose download failed is remembered and only retried with
+  `suggest --retry-failed`.
 - An unavailable added track stops a normal `apply`; only `--new` and
   `restore` skip it.
 

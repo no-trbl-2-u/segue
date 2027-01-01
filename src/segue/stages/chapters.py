@@ -207,8 +207,12 @@ class _Tracks:
         return sorted(self.row[i] for i in ids)
 
 
-def _new_chapter(doc: dict, tracks: list[str]) -> dict:
+def _new_chapter(doc: dict, tracks: list[str], taken: set[str]) -> dict:
+    """Add a chapter under the first free number; `taken` are ids that rulings name."""
+    used = taken | {c["id"] for c in doc["chapters"]}
     number = doc["next_chapter"]
+    while f"ch{number:02d}" in used:
+        number += 1
     doc["next_chapter"] = number + 1
     chapter = {"id": f"ch{number:02d}", "name": f"Chapter {number}", "name_by": "engine",
                "locked": False, "profile": None, "tracks": tracks}
@@ -223,11 +227,12 @@ def _join_nearest(data: _Tracks, chapters: list[dict], new: list[str]) -> None:
         filled[_nearest(data.row[video_id], data.X, data.F, groups)]["tracks"].append(video_id)
 
 
-def _group_new(doc: dict, ids: list[str], position: dict[str, int], count: int | None) -> None:
+def _group_new(doc: dict, ids: list[str], position: dict[str, int], count: int | None,
+               taken: set[str]) -> None:
     data = _Tracks(ids)
     found = [[data.ids[i] for i in g] for g in group(data.X, data.F, data.mode, count)]
     for tracks in sorted(found, key=lambda g: min(position[i] for i in g)):
-        _new_chapter(doc, tracks)
+        _new_chapter(doc, tracks, taken)
 
 
 def _membership(doc: dict, ruled: dict, resolved: rulings.Resolved, split: dict,
@@ -236,8 +241,10 @@ def _membership(doc: dict, ruled: dict, resolved: rulings.Resolved, split: dict,
     sequenced = set(split["sequenced"])
     for chapter in doc["chapters"]:
         chapter["tracks"] = [i for i in chapter["tracks"] if i in sequenced]
+    named = {r["chapter"] for r in ruled["rulings"] if r["type"] == "chapter"}
     if regroup:
-        named = {r["chapter"] for r in ruled["rulings"] if r["type"] == "chapter"}
+        # chapters that stay keep their ids; the new ones are numbered from ch01 around them
+        doc["next_chapter"] = 1
         doc["chapters"] = [c for c in doc["chapters"]
                            if c["locked"] or c["id"] in named or c.get("profile_by") == "owner"]
     have = {i for c in doc["chapters"] for i in c["tracks"]}
@@ -248,7 +255,8 @@ def _membership(doc: dict, ruled: dict, resolved: rulings.Resolved, split: dict,
     if kept and (not regroup or len(new) < SMALLEST):
         _join_nearest(_Tracks(list(sequenced)), doc["chapters"], new)
     else:
-        _group_new(doc, new, position, count)
+        _group_new(doc, new, position, count, named)
+        doc["chapters"].sort(key=lambda c: c["id"])
 
 
 def _apply_rulings(doc: dict, ruled: dict, resolved: rulings.Resolved, split: dict) -> None:
@@ -295,11 +303,20 @@ def _merge(doc: dict, ruled: dict, value: str) -> bool:
     return changed
 
 
-def _move(doc: dict, ruled: dict, value: str, said: str) -> None:
+def _move(doc: dict, ruled: dict, value: str, said: str, parked: set[str],
+          titles: dict[str, str]) -> bool:
+    """Record the owner's move; True if any track actually changes place."""
     target, listed = _pair(value, "--move")
-    if target != "parked":
-        _find(doc, target)
+    if target == "parked":
+        there, where = parked, "parked"
+    else:
+        chapter = _find(doc, target)
+        there, where = set(chapter["tracks"]), f"in {target} ({chapter['name']})"
     ids = list(dict.fromkeys(part.strip() for part in listed.split(",") if part.strip()))
+    for video_id in [i for i in ids if i in there]:
+        name = titles.get(video_id, video_id)
+        print(f"{name} is already {where}; nothing changes.".encode("ascii", "replace").decode())
+    ids = [i for i in ids if i not in there]
     for video_id in ids:
         for r in list(ruled["rulings"]):
             if r["type"] == "chapter" and video_id in r["tracks"]:
@@ -307,6 +324,7 @@ def _move(doc: dict, ruled: dict, value: str, said: str) -> None:
                 if not r["tracks"]:
                     ruled["rulings"].remove(r)
         rulings.add(ruled, "chapter", [video_id], said, chapter=target)
+    return bool(ids)
 
 
 def _migrate(doc: dict) -> None:
@@ -441,8 +459,8 @@ def run(args: argparse.Namespace) -> int:
     ruled = rulings.load(playlist_id)
     titles: dict[str, str] = {}
     position: dict[str, int] = {}
+    titles = store.track_names(sorted(playlist["tracks"], key=lambda t: t["position"]))
     for track in sorted(playlist["tracks"], key=lambda t: t["position"]):
-        titles.setdefault(track["video_id"], track.get("title") or track["video_id"])
         position.setdefault(track["video_id"], track["position"])
     unmeasured = {i for i in titles if store.load_measurement(i) is None}
     park_minutes = config.load()["order"]["park_over_minutes"]
@@ -459,9 +477,13 @@ def run(args: argparse.Namespace) -> int:
     rewritten = False
     for value in args.merge or []:
         rewritten = _merge(doc, ruled, value) or rewritten
+    moved = False
     for value in args.move or []:
-        _move(doc, ruled, value, args.said)
-    if args.merge or args.move:
+        if _move(doc, ruled, value, args.said, set(split["parked"]), titles):
+            moved = True
+            resolved, split = place()
+            _apply_rulings(doc, ruled, resolved, split)
+    if args.merge:
         resolved, split = place()
         _apply_rulings(doc, ruled, resolved, split)
 
@@ -506,7 +528,7 @@ def run(args: argparse.Namespace) -> int:
     profile.load(name)
     doc.update(parked_profile=name, parked_profile_by=by, parked_profile_reason=why)
 
-    if rewritten or args.move:
+    if rewritten or moved:
         rulings.save(playlist_id, ruled)
     store.write_json(path, doc)
     for chapter in doc["chapters"]:

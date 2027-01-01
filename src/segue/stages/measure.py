@@ -258,7 +258,7 @@ def run(args: argparse.Namespace) -> int:
     edge_seconds = settings["measure"]["edge_seconds"]
     park_seconds = settings["order"]["park_over_minutes"] * 60
     playlist = store.load_playlist(store.resolve_playlist(args.playlist)[0])
-    titles = {t["video_id"]: t.get("title") or "" for t in playlist["tracks"]}
+    titles = store.track_names(playlist["tracks"])
 
     ids = list(titles)
     if args.only:

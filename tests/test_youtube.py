@@ -415,3 +415,34 @@ def test_error_translation(status, reason, kind):
     content = json.dumps({"error": {"errors": [{"reason": reason}]}}).encode()
     error = SimpleNamespace(content=content, resp=SimpleNamespace(status=status))
     assert type(youtube._translate(error)) is kind
+
+
+def test_video_details_batches_and_parses_durations():
+    from googleapiclient.discovery import build
+
+    real = build("youtube", "v3", developerKey="unused", static_discovery=True)
+    sent = []
+
+    class Client(youtube.YouTubeClient):
+        def _execute(self, request):
+            sent.append(request)
+            item = {"id": f"v{len(sent)}", "snippet": {"title": "T", "channelTitle": "C", "tags": ["x"]},
+                    "contentDetails": {"duration": "PT1H2M3S"}}
+            return {"items": [item]}
+
+    found = Client(real).video_details([f"id{i}" for i in range(51)])
+    assert len(sent) == 2 and "contentDetails" in sent[0].uri
+    assert found["v1"] == {"title": "T", "channel": "C", "duration": 3723, "tags": ["x"]}
+    assert youtube._seconds("PT45S") == 45 and youtube._seconds("P0D") == 0
+
+
+def test_dry_run_names_tracks_and_apply_prints_units(setup, capsys):
+    fake = setup(list("abc"), list("cab"))
+    store.update_track("c", {"artist": "Band", "title": "Song"})
+    assert apply(fake, "--dry-run") == 0
+    out = capsys.readouterr().out
+    assert "move Band - Song [c] to position 1" in out and "50 quota units" in out
+    assert apply(fake) == 0
+    assert "used 50 quota units." in capsys.readouterr().out
+    assert apply(fake, "--new", "Copy") == 0
+    assert "used 200 quota units." in capsys.readouterr().out
