@@ -15,13 +15,17 @@ Do this once (about 15 minutes, free). Menu names may differ slightly.
 5. Enter an app name (`segue`) and your email address. For the audience choose
    **External**. Finish and save.
 6. Leave the publishing status as **Testing**. Under **Audience > Test users**,
-   click **Add users** and add your own email address.
+   click **Add users** and add the exact Google account you will sign in with,
+   typed in lowercase. An "Ineligible accounts not added" message is often a
+   false alarm: refresh the page and check the **Test users** list.
 7. Open **Clients** (or **Credentials > Create credentials > OAuth client ID**)
    and click **Create client**. For the application type choose **Desktop app**.
+   Leave "Use this client for an AI-powered agent" unticked.
 8. Click **Download JSON** right away; Google may not offer it again later.
 9. In the segue folder, create a folder named `secrets` if there is none. Move
    the downloaded file into it and rename it to `client_secret.json`.
 Keep that file to yourself. The `secrets` folder is never uploaded to GitHub.
+segue needs no API key and no `.env` file; this file is all it uses.
 
 ## First run
 

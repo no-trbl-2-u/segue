@@ -88,3 +88,29 @@ def test_report_lists_additions_and_all_excluded_copies(dirs):
     assert "Song t001 \\| é: will be removed from the playlist" in text
     assert "Song t002 \\| é: will be added to the playlist" in text
     assert "exactly this order, these additions and these removals" in text
+
+
+@pytest.mark.parametrize("terms, text", [
+    ({"root": {"d": 0.9, "a": "C", "b": "C#", "semitones": 1}},
+     "both are held tones a semitone apart (C into C#)"),
+    ({"tuning": {"d": 1.0, "a": 0.0, "b": 45.0, "cents": 45.0}},
+     "B is tuned about 45 cents (hundredths of a semitone) away from A"),
+])
+def test_new_reason_phrases(terms, text):
+    assert report.reason(seam(**terms)) == text
+
+
+def test_chapters_table_shows_profile_and_tags(dirs):
+    build_world(dirs, dependable=False)
+    for i in range(20):
+        store.update_track(f"t{i:03d}", {
+            "analysis": {e: {"root": "C", "root_confidence": 0.9} for e in ("intro", "outro")}})
+    chapters = store.playlist_dir(PID) / "chapters.json"
+    data = store.read_json(chapters)
+    data["chapters"][0]["distinctive_tags"] = ["dark", "beatless"]
+    store.write_json(chapters, data)
+    run()
+    assert cli.main(["report", PID]) == 0
+    text = (store.playlist_dir(PID) / "report.md").read_text(encoding="utf-8")
+    assert "Stands out for |" in text and "| default | dark, beatless |" in text
+    assert "root notes (the note each passage rests on) were compared" in text

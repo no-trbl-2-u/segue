@@ -55,10 +55,12 @@ def test_fill(tmp_path, monkeypatch, capsys):
 
     monkeypatch.setattr(audio, "duration_of", lambda path: 100.0)
     monkeypatch.setattr(fingerprint, "embed_track", embed_track)
+    store.update_track("new", {"artist": "A", "tags": ["calm"]})
     ids = ["new", "done", "bad", "unmeasured", "uncached"]
 
     assert fingerprint.fill(ids) == 1
     assert store.load_measurement("new")["fingerprint"] == [0.5]
+    assert store.load_measurement("new")["tags"] == ["calm"]
     assert store.load_measurement("done")["fingerprint"] == [1.0]
     assert store.load_measurement("bad")["fingerprint"] is None
     assert store.load_measurement("unmeasured") is None

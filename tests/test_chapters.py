@@ -188,3 +188,83 @@ def test_profiles():
     store.write_json(path(), doc)
     with pytest.raises(SystemExit, match="ghost"):
         run()
+
+
+def add_beatless():
+    (store.data_dir().parent / "profiles" / "beatless.md").write_text(
+        '```toml\n[applies_to]\ntags = ["beatless"]\n```\n', encoding="utf-8")
+
+
+def tag(n, tags_for):
+    for i in range(n):
+        store.update_track(f"v{i:03d}", {"tags": tags_for(i)})
+
+
+def two_kinds(i):
+    return ["beatless", "dark", "root-c"] if i % 2 == 0 else ["steady-beat", "dark"]
+
+
+def test_profile_picked_by_tags(capsys):
+    make(40)
+    add_beatless()
+    tag(40, two_kinds)
+    doc = run()
+    first, second = doc["chapters"]
+    assert (first["profile"], first["profile_by"]) == ("beatless", "auto")
+    assert first["profile_reason"] == "100% of tracks are beatless"
+    assert second["profile"] == "default"
+    assert first["distinctive_tags"] == ["beatless"]  # dark is everywhere, root-* ignored
+    assert second["distinctive_tags"] == ["steady-beat"]
+    assert "top_tags" not in first
+    out = capsys.readouterr().out
+    assert "stands out for: beatless" in out and "100% of tracks are beatless" in out
+    assert "segue tag" not in out
+
+
+def test_parked_tracks_get_a_pick():
+    make(22, long={0})
+    add_beatless()
+    tag(22, lambda i: ["beatless"] if i == 0 else ["steady-beat"])
+    doc = run()
+    assert (doc["parked_profile"], doc["parked_profile_by"]) == ("beatless", "auto")
+
+
+def test_no_tags_hint(capsys):
+    make(20)
+    add_beatless()
+    doc = run()
+    assert doc["chapters"][0]["profile"] == "default"
+    assert capsys.readouterr().out.count("segue tag") == 1
+
+
+def test_owner_profile_survives_regroup():
+    make(60, clusters=3)
+    add_beatless()
+    tag(60, lambda i: ["beatless"])
+    first = run()
+    assert {c["profile"] for c in first["chapters"]} == {"beatless"}
+    kept = members(first)["ch02"]
+    run("--profile", "ch02:default")
+    doc = run("--regroup")
+    chapter = next(c for c in doc["chapters"] if c["id"] == "ch02")
+    assert (chapter["profile"], chapter["profile_by"], chapter["tracks"]) == ("default", "owner", kept)
+    assert run("--profile", "ch02:auto")["chapters"][0]["profile"] == "beatless"
+    doc = run("--profile", "default", "--regroup")
+    assert {(c["profile"], c["profile_by"]) for c in doc["chapters"]} == {("default", "playlist")}
+    assert {c["profile"] for c in run("--profile", "auto")["chapters"]} == {"beatless"}
+
+
+def test_stale_profile_name(capsys):
+    make(40)
+    add_beatless()
+    doc = run()
+    doc["default_profile"] = "ambient-drone"
+    doc["chapters"][0].update(profile="ambient-drone")
+    doc["chapters"][0].pop("profile_by")
+    store.write_json(path(), doc)
+    capsys.readouterr()
+    doc = run()
+    assert "is now beatless" in capsys.readouterr().out
+    assert doc["default_profile"] == "default"
+    assert (doc["chapters"][0]["profile"], doc["chapters"][0]["profile_by"]) == ("beatless", "owner")
+    assert doc["chapters"][1]["profile"] == "default"

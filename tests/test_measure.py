@@ -100,8 +100,8 @@ def test_long_track_is_never_decoded_whole(tmp_path, monkeypatch):
     result = measure.measure_file("long", path, edge_seconds=5, park_seconds=100)
     assert result["sampled"] is True
     assert result["duration_s"] == pytest.approx(200, abs=0.05)
-    assert [d for _, d in calls] == [5, 5, 60, 60, 60]
-    assert [round(s) for s, _ in calls] == [0, 195, 50, 100, 140]
+    assert [d for _, d in calls] == [60, 60, 60, 60, 60]
+    assert [round(s) for s, _ in calls] == [0, 140, 50, 100, 140]
 
 
 def hits(seconds, times):
@@ -159,3 +159,27 @@ def test_corrupt_track_file_is_measured_again(home, capsys, content):
     assert cli.main(["measure", "p"]) == 0
     assert "measured 1, already measured 0" in capsys.readouterr().out
     assert store.load_measurement("one")["video_id"] == "one"
+
+
+def test_force_keeps_other_stages_keys_and_writes_summaries(home):
+    playlist("one")
+    make_wav(store.audio_dir() / "one.wav", 2)
+    store.update_track("one", {"artist": "A", "tags": ["calm"]})
+    assert store.load_measurement("one") is None
+    for flags in ([], ["--force"]):
+        assert cli.main(["measure", "p", *flags]) == 0
+        record = store.load_measurement("one")
+        assert record["artist"] == "A" and record["tags"] == ["calm"]
+        assert record["key"] == record["whole"]["key"] and record["camelot"][-1] in "AB"
+        assert record["tempo_dependable"] is (record["whole"]["pulse"] >= 0.6)
+
+
+def test_summaries_are_backfilled_without_decoding(home, monkeypatch):
+    playlist("one")
+    whole = {"key": "C# minor", "key_margin": 0.05, "tempo_bpm": 90.0, "pulse": 0.1,
+             "loudness_db": -20.0, "brightness_hz": 900.0}
+    store.update_track("one", {"whole": whole})
+    monkeypatch.setattr(audio, "decode", None)
+    assert cli.main(["measure", "p"]) == 0
+    record = store.load_track("one")
+    assert (record["camelot"], record["key_dependable"], record["tempo_dependable"]) == ("12A", True, False)

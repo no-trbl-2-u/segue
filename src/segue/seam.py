@@ -15,11 +15,19 @@ if TYPE_CHECKING:
     import numpy as np
 
 SILENT_DB = -60.0
+# Every term a seam records; "root" stands in for "key" and uses its weight.
+NAMES = ("key", "root", *TERMS[1:])
+# cost by the gap between two root notes in semitones, folded to 0..6
+_ROOT_GAP = (0.0, 0.9, 0.6, 0.4, 0.4, 0.2, 1.0)
 
 _PITCH = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
 # distance by steps round the Camelot wheel (0 to 6)
 _SAME_LETTER = (0.0, 0.15, 0.40, 0.65, 0.85, 0.95, 1.0)
 _OTHER_LETTER = (0.10, 0.35, 0.55, 0.75, 0.90, 1.0, 1.0)
+
+
+def _pitch_class(note: str, accidental: str) -> int:
+    return (_PITCH[note] + {"": 0, "#": 1, "♯": 1, "b": -1, "♭": -1}[accidental]) % 12
 
 
 def camelot(key: str) -> tuple[int, str] | None:
@@ -30,7 +38,7 @@ def camelot(key: str) -> tuple[int, str] | None:
     if not match:
         return None
     note, accidental, mode = match.groups()
-    pc = (_PITCH[note] + {"": 0, "#": 1, "♯": 1, "b": -1, "♭": -1}[accidental]) % 12
+    pc = _pitch_class(note, accidental)
     if mode == "major":
         return (pc * 7 + 7) % 12 + 1, "B"
     return ((pc + 3) * 7 + 7) % 12 + 1, "A"
@@ -88,6 +96,36 @@ def _key(a: dict, b: dict, profile: Profile) -> dict:
     return {"d": table[steps],
             "a": f"{a['key']} ({first[0]}{first[1]})",
             "b": f"{b['key']} ({second[0]}{second[1]})"}
+
+
+def _root(a: dict, b: dict, profile: Profile) -> dict:
+    """`a` and `b` are the `analysis` edges: A's outro and B's intro."""
+    notes = []
+    for window in (a, b):
+        name, confidence = window.get("root"), _number(window.get("root_confidence"))
+        match = re.fullmatch(r"([A-G])([#b♯♭]?)", name.strip()) if isinstance(name, str) else None
+        if match is None or confidence is None:
+            return dict(_MISSING)
+        if confidence < profile.root_confidence_min:
+            return {"skipped": "no_clear_root"}
+        notes.append((name.strip(), _pitch_class(*match.groups())))
+    (first, x), (second, y) = notes
+    gap = min((x - y) % 12, (y - x) % 12)
+    return {"d": _ROOT_GAP[gap], "a": first, "b": second, "semitones": gap}
+
+
+def _tuning(a: dict, b: dict, profile: Profile) -> dict:
+    """`a` and `b` are whole track records."""
+    cents = _number(a.get("tuning_cents")), _number(b.get("tuning_cents"))
+    sure = _number(a.get("tuning_confidence")), _number(b.get("tuning_confidence"))
+    if None in cents or None in sure:
+        return dict(_MISSING)
+    if min(sure) < profile.tuning_confidence_min:
+        return {"skipped": "unsure_tuning"}
+    apart = abs(cents[1] - cents[0]) % 100
+    apart = min(apart, 100 - apart)  # 100 cents is a whole semitone: in tune again
+    return {"d": _clip(apart / profile.tuning_full_cents), "a": cents[0], "b": cents[1],
+            "cents": apart}
 
 
 def _tempo(a: dict, b: dict, profile: Profile) -> dict:
@@ -149,15 +187,22 @@ def seam(a: dict, b: dict, profile: Profile, fp_full: float) -> dict:
     out, into = a.get("outro") or {}, b.get("intro") or {}
     silent = any(level is not None and level <= SILENT_DB
                  for level in (_loudness(out), _loudness(into)))
-    weights = profile.weights
+    # root has no weight of its own: it takes key's place
+    weights = {**profile.weights, "root": profile.weights["key"]}
     terms: dict[str, dict] = {}
-    for name in TERMS:
+    for name in NAMES:
         if weights[name] <= 0:
             terms[name] = {"skipped": "not_used"}
-        elif silent and name in ("key", "tempo", "brightness"):
+        elif silent and name in ("key", "root", "tempo", "brightness"):
             terms[name] = {"skipped": "silent"}
         elif name == "key":
             terms[name] = _key(out, into, profile)
+        elif name == "root":
+            if "d" in terms["key"]:
+                terms[name] = {"skipped": "key_used"}
+            else:
+                terms[name] = _root((a.get("analysis") or {}).get("outro") or {},
+                                    (b.get("analysis") or {}).get("intro") or {}, profile)
         elif name == "tempo":
             terms[name] = _tempo(out, into, profile)
         elif name == "loudness":
@@ -166,10 +211,12 @@ def seam(a: dict, b: dict, profile: Profile, fp_full: float) -> dict:
             terms[name] = _brightness(out, into, profile)
         elif name == "edges":
             terms[name] = _edges(out, into, profile)
+        elif name == "tuning":
+            terms[name] = _tuning(a, b, profile)
         else:
             terms[name] = _fingerprint(a, b, fp_full)
 
-    counted = [name for name in TERMS if "d" in terms[name]]
+    counted = [name for name in NAMES if "d" in terms[name]]
     if not counted:
         return {"cost": 0.5, "unjudged": True, "terms": terms}
     total = sum(weights[name] for name in counted)

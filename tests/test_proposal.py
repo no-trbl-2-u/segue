@@ -18,7 +18,7 @@ def playlist(*tracks):
 
 
 def measure(video_id, **fields):
-    store.write_json(store.track_file(video_id), {"video_id": video_id, **fields})
+    store.write_json(store.track_file(video_id), {"video_id": video_id, "measured_at": "t", **fields})
 
 
 def test_split(data):

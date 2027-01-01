@@ -39,12 +39,18 @@ Parsing: `re.findall(r"^```toml[ \t]*\n(.*?)^```[ \t]*$", text, re.M | re.S)`. Z
 | `weights.brightness` | 0.10 | Importance of a brightness jump |
 | `weights.edges` | 0.05 | Importance of matching how gradually A ends and B begins |
 | `weights.fingerprint` | 0.20 | Importance of overall texture and mood |
+| `weights.tuning` | 0.10 | Importance of matching tuning |
 | `limits.key_margin_min` | 0.05 | Below this key margin on either side, key is skipped |
 | `limits.pulse_min` | 0.6 | Below this pulse on either side, tempo is skipped |
+| `limits.root_confidence_min` | 0.5 | Below this on either edge, the root note is not compared |
+| `limits.tuning_confidence_min` | 0.3 | Below this on either track, tuning is skipped |
 | `scales.tempo_full_pct` | 20 | Tempo difference, in percent, that counts as the worst case |
 | `scales.loudness_full_db` | 12 | Loudness jump that counts as the worst case |
 | `scales.brightness_full_octaves` | 1.5 | Brightness jump that counts as the worst case |
 | `scales.fade_full_s` | 8 | Fade length, in seconds, that counts as fully gradual |
+| `scales.tuning_full_cents` | 40 | Tuning gap that counts as the worst case |
+
+An optional table says which chapters the profile is picked for (see 5, Profile choice): `[applies_to]` with `tags = ["beatless"]` (required, not empty) and `min_share = 0.6` (above 0, at most 1; default 0.6). It fits when at least that share of the tracks carry all the listed tags. `default.md` has none and is the fallback.
 
 Weights are relative and need not sum to 1. The two limits match the constants in `describe.py`. The profile's name is its file name.
 
@@ -56,7 +62,7 @@ Weights are relative and need not sum to 1. The two limits match the constants i
 - **Energy flow:** avoid sudden jumps in loudness or brightness. There is no opener and no peak-time arc, because the owner starts anywhere.
 - **What the measurements miss:** vocals, lyrics, language, era, recording quality, and quiet moments in the middle of a track.
 
-A profile for beatless music should raise `edges`, `loudness` and `fingerprint`, lower `key`, and set `tempo` to 0 (see 11).
+`profiles/beatless.md` (applies to `beatless`) should raise `edges`, `loudness` and `fingerprint`, lower `key`, and set `tempo` to 0 (see 11).
 
 ## 3. Seam cost
 
@@ -75,6 +81,16 @@ Compares A's `outro` window with B's `intro` window. Each term gives a distance 
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | same letter | 0 | 0.15 | 0.40 | 0.65 | 0.85 | 0.95 | 1.0 |
 | other letter | 0.10 | 0.35 | 0.55 | 0.75 | 0.90 | 1.0 | 1.0 |
+
+**Root.** Only when key was skipped as `no_clear_key` or `missing`, and `analysis.outro` of A and `analysis.intro` of B both have a `root` with `root_confidence >= root_confidence_min` (else `no_clear_root` or `missing`; `key_used` when key counted). It takes the `key` weight. By the gap between the roots in semitones, folded to 0..6:
+
+| semitones | 0 | 1 | 2 | 3 | 4 | 5 | 6 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| d | 0 | 0.9 | 0.6 | 0.4 | 0.4 | 0.2 | 1.0 |
+
+Its record has `a`, `b` (root names) and `semitones`.
+
+**Tuning.** From the top-level `tuning_cents` and `tuning_confidence` of both records (`unsure_tuning` below the limit). `c = |b - a| % 100`, `c = min(c, 100 - c)`, `d = clip(c / tuning_full_cents)`. Its record has `a`, `b` and `cents` (c).
 
 **Tempo.** Skip as `no_clear_beat` if either `pulse < pulse_min`; `missing` if either tempo is not above 0. Let `x = log2(tempo_b / tempo_a)`. For each `k` in (0, -1, 1): `pct = (2 ** abs(x + k) - 1) * 100`, candidate `pct / tempo_full_pct + (0.15 if k else 0)`. `d = clip(smallest candidate)`. Record which `k` won (first wins ties).
 
@@ -166,7 +182,9 @@ Ward agglomerative clustering (`AgglomerativeClustering(linkage="ward")`): no se
   "playlist_id": "PL...",
   "features": "fingerprint",
   "default_profile": "default",
-  "parked_profile": null,
+  "parked_profile": "default",
+  "parked_profile_by": "auto",
+  "parked_profile_reason": "no profile's tags cover enough of these tracks",
   "next_chapter": 9,
   "chapters": [
     {
@@ -174,7 +192,10 @@ Ward agglomerative clustering (`AgglomerativeClustering(linkage="ward")`): no se
       "name": "Chapter 1",
       "name_by": "engine",
       "locked": false,
-      "profile": null,
+      "profile": "beatless",
+      "profile_by": "auto",
+      "profile_reason": "82% of tracks are beatless",
+      "distinctive_tags": ["beatless", "dark"],
       "tracks": ["id1", "id2"],
       "summary": {"tracks": 17, "loudness_db": -24.1, "brightness_hz": 910.0,
                   "clear_key": 9, "clear_beat": 2, "typical": ["id2", "id7", "id1"]}
@@ -183,15 +204,24 @@ Ward agglomerative clustering (`AgglomerativeClustering(linkage="ward")`): no se
 }
 ```
 
-- `profile: null` means use `default_profile`; `parked_profile: null` likewise. The default rule is therefore one profile for the whole playlist until the agent sets something else.
+- `profile` is filled on every run; see Profile choice below. `parked_profile` likewise, for the parked section.
+- `distinctive_tags`: up to 5 tags with the largest share in the chapter minus share in the whole playlist (sequenced and parked), only if positive and on at least 2 of the chapter's tracks. Uploader-only tags and `root-*`, `key-*`, `mode-*` are ignored.
 - `name_by` is `engine`, `agent` or `owner`. Chapter ids are never reused.
 - `summary` helps the agent name the chapter: medians, counts of dependable key and beat on the `whole` window by the chapter's own profile limits, and the 3 tracks nearest the chapter's mean. Recomputed on every run.
 - `tracks` is membership, sorted by original position. It is not the play order.
 
+### Profile choice
+
+1. A chapter the owner set by hand (`--profile ch03:NAME`, `profile_by: owner`) keeps it.
+2. Else, if the owner set a playlist default (`--profile NAME`, `default_profile_by: owner`), that (`profile_by: playlist`).
+3. Else picked by tags (`profile_by: auto`): of the profiles whose `applies_to` fits, the one with the most tags, then the highest `min_share`, then by name; otherwise `default`. Uploader-only tags do not count. `profile_reason` says why.
+
+`--profile [ch03:|parked:]auto` lifts a choice. If no track has tags, `default` is used and one line says to run `segue tag`. An older `chapters.json` naming `ambient-drone` is read as follows: a chapter or parked setting becomes `beatless`; the playlist-wide setting is dropped in favour of tags, with a printed note. Older settings without `*_by` count as the owner's.
+
 ### Re-running
 
 - **Default run, file exists:** membership is kept. Tracks now gone, parked or excluded are removed; new ones join the nearest chapter; empty unlocked chapters are deleted. All names, merges and profiles survive.
-- **`--regroup`:** chapters that are `locked`, or named by any `chapter` ruling, are kept as they are. All other tracks are grouped afresh with new ids. If fewer than 5 remain and a kept chapter exists, they join the nearest kept chapter instead.
+- **`--regroup`:** chapters that are `locked`, have a profile set by hand, or are named by any `chapter` ruling, are kept as they are. All other tracks are grouped afresh with new ids. If fewer than 5 remain and a kept chapter exists, they join the nearest kept chapter instead.
 - Bundles and `chapter` rulings are applied after both, so the stored membership always obeys the rulings.
 
 ### Flags
@@ -204,10 +234,10 @@ Ward agglomerative clustering (`AgglomerativeClustering(linkage="ward")`): no se
 | `--merge ch03,ch05` (repeatable) | Move the later chapters' tracks into the first and lock it. `chapter` rulings naming a merged-away id are rewritten to the first |
 | `--move ch03:ID[,ID]` (repeatable) | The owner's move, stored as `chapter` rulings (one per track, replacing any earlier one for that track). `parked` is allowed as the target |
 | `--said "..."` | Owner's words stored with `--move` |
-| `--profile NAME` or `--profile ch03:NAME` or `--profile parked:NAME` (repeatable) | Set the playlist default, one chapter's or the parked section's profile. The profile must parse |
+| `--profile NAME` or `--profile ch03:NAME` or `--profile parked:NAME` (repeatable) | Set the playlist default, one chapter's or the parked section's profile. The profile must parse; `auto` goes back to picking by tags |
 | `--lock ch03`, `--unlock ch03` (repeatable) | Protect a chapter from `--regroup`, or stop protecting it |
 
-Flags apply in this order: regroup, merge, move, rename, lock and unlock, profile. An unknown chapter id is an error and nothing is written. The stage prints one line per chapter: id, name, track count, summary, typical titles.
+Flags apply in this order: regroup, merge, move, rename, lock and unlock, profile. An unknown chapter id is an error and nothing is written. The stage prints one line per chapter: id, name, track count, summary, typical titles, distinctive tags, profile and reason; then the parked section's profile.
 
 ## 6. Order: `segue order`
 
@@ -250,14 +280,14 @@ The owner cannot currently rule on chapter sequence. Add that only if asked for.
   "title": "...",
   "created_at": "2026-12-31T12:00:00Z",
   "chapters": [
-    {"id": "ch04", "name": "Slow fog", "profile": "ambient-drone", "tracks": ["id1", "id2"], "mean_cost": 0.21}
+    {"id": "ch04", "name": "Slow fog", "profile": "beatless", "tracks": ["id1", "id2"], "mean_cost": 0.21}
   ],
-  "parked": {"profile": "ambient-drone", "tracks": ["id8"], "mean_cost": null},
+  "parked": {"profile": "beatless", "tracks": ["id8"], "mean_cost": null},
   "unmeasured": [{"video_id": "id9", "reason": "video unavailable"}],
   "excluded": ["id10"],
   "duplicates": ["id2"],
   "seams": [
-    {"from": "id1", "to": "id2", "kind": "inside", "profile": "ambient-drone",
+    {"from": "id1", "to": "id2", "kind": "inside", "profile": "beatless",
      "cost": 0.21, "unjudged": false,
      "terms": {"key": {"skipped": "no_clear_key"}, "tempo": {"skipped": "not_used"},
                "loudness": {"d": 0.31, "share": 0.14, "a": -24.0, "b": -20.3},
@@ -269,7 +299,7 @@ The owner cannot currently rule on chapter sequence. Add that only if asked for.
   "scales": {"fingerprint_full": 0.62},
   "rulings_applied": ["r1", "r2"],
   "inputs": {"playlist": "<sha256>", "chapters": "<sha256>", "rulings": "<sha256>",
-             "measurements": "<sha256>", "profiles": {"ambient-drone": "<sha256>"}, "park_over_minutes": 15}
+             "measurements": "<sha256>", "profiles": {"beatless": "<sha256>"}, "park_over_minutes": 15}
 }
 ```
 
@@ -289,7 +319,7 @@ Reads `proposal.json`, checks `inputs` against the files on disk, and stops with
 Sections, for a reader who is not a musician:
 
 1. **Summary.** Title; tracks in chapters, parked, unmeasured, excluded; average seam cost now and before, as "0.20, was 0.41 (0 is seamless, 1 is the roughest possible)"; number of weak seams. A draft says at the top that it cannot be applied until its profiles are approved, naming them.
-2. **Chapters.** Table: number, name, tracks, minutes, first track, last track, profile.
+2. **Chapters.** Table: number, name, tracks, minutes, first track, last track, profile, distinctive tags ("Stands out for"). Proposal chapters carry `distinctive_tags`.
 3. **The order.** One table per chapter, then parked, then unmeasured: position in the playlist, title, channel, length, and "Into the next track": `smooth` under 0.20, `fine` under 0.40, `rough` from 0.40, `not judged` if unjudged, blank where there is no seam. Escape `|` in titles.
 4. **Weakest seams.** The N most expensive, most expensive first: positions, both titles, cost, and a reason.
 5. **What could not be measured.** Of the sequenced and parked tracks, how many have no dependable key and how many no dependable beat (whole window, their own profile's limits), and one sentence saying those comparisons were skipped and the rest counted for more. Tracks without a fingerprint, if any. Unmeasured tracks with reasons, and failures not in the playlist.
@@ -306,6 +336,8 @@ Sections, for a reader who is not a musician:
 | brightness, B darker | "A ends bright and B opens much darker" |
 | edges, A more gradual | "A fades away slowly but B starts abruptly" |
 | edges, B more gradual | "A stops abruptly but B takes a while to build" |
+| root | "both are held tones a semitone apart (C into C#)" |
+| tuning | "B is tuned about 45 cents (hundredths of a semitone) away from A" |
 | key | "their keys clash (C# minor into G major)"; under d 0.5, "their keys are only loosely related (...)" |
 | tempo | "the speed changes (92 to 118 beats per minute)" |
 | fingerprint | "they have a different overall texture and mood" |
@@ -318,12 +350,15 @@ Use "somewhat" instead of "much" when `d` is under 0.5.
 
 ```python
 # src/segue/profile.py
-TERMS = ("key", "tempo", "loudness", "brightness", "edges", "fingerprint")
+TERMS = ("key", "tempo", "loudness", "brightness", "edges", "fingerprint", "tuning")  # weighted
 @dataclass(frozen=True)
 class Profile:
     name: str; approved: str; weights: dict[str, float]
     key_margin_min: float; pulse_min: float; tempo_full_pct: float
     loudness_full_db: float; brightness_full_octaves: float; fade_full_s: float
+    root_confidence_min: float; tuning_confidence_min: float; tuning_full_cents: float
+    applies_tags: tuple[str, ...]; min_share: float
+def pick(records: list[dict]) -> tuple[str, str]   # (name, reason)
 def profiles_dir() -> Path
 def parse(name: str, text: str) -> Profile
 def load(name: str) -> Profile

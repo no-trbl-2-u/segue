@@ -81,7 +81,8 @@ def _create(
             except youtube.VideoUnavailable:
                 skipped.append(video_id)
                 store.write_json(state_file, state)
-        after = [item["video_id"] for item in client.list_items(state["new_id"])]
+        expected = [v for v in order if v not in skipped]
+        after = youtube.read_back(client, state["new_id"], expected)
     except youtube.YouTubeError as error:
         raise youtube.Stop(
             f"stopped after adding {done} of {len(todo)} tracks: {error}\n"
@@ -91,7 +92,7 @@ def _create(
     if skipped:
         print("skipped because YouTube will not add them (unavailable, private or deleted):")
         print(youtube.describe(source_id, skipped))
-    if after != [v for v in order if v not in skipped]:
+    if after != expected:
         raise youtube.Stop(f"MISMATCH: the new playlist does not match the proposal; check {url}")
     print("done: read the new playlist back and it matches the proposal.")
 

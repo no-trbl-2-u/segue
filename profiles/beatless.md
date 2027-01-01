@@ -1,12 +1,12 @@
-# Sound profile: ambient and drone
+# Sound profile: beatless and slow-moving
 
 ## What this profile is for
 
-Music with no beat, or almost none: ambient, drone (long held tones), dark
-ambient, tape loops and hauntology (music that sounds like a decayed memory),
-slowed-and-reverb "liminal" internet ambient, out-of-tune piano miniatures,
-sacred organ and choral pieces, and slow post-rock. If a chapter has a steady
-beat, use `default` for it instead.
+Rules for music with no beat, or almost none, that moves slowly: long held tones
+(drones), tape loops, sparse piano, organ and choral pieces and the like. It is
+not tied to a genre: a chapter gets it when most of its tracks are tagged
+`beatless` by measurement, whatever their titles say. A chapter with a steady
+beat gets `default` instead.
 
 A **seam** is the join between two neighbouring tracks. You start anywhere, so
 every seam counts equally. YouTube plays one track after another with no
@@ -37,6 +37,17 @@ The research found **no sequencing advice** for these, so all are *judgement*:
 - **Hauntology and tape loops:** crackle and hiss are part of the texture, so prefer neighbours that share them.
 - **Slowed-and-reverb:** treat as soft, blurred ambient. If a known song shows through, treat it as a vocal track.
 - **Vocals or piano among drones:** a clear voice or bare piano pulls attention forward. Prefer two or three together, or a sparse track on either side.
+
+## Root notes and tuning
+
+Both are *judgement*: the research found no sequencing advice for either.
+
+- **Root notes.** Where a passage has no dependable key but a clear note it rests
+  on (its root), the two roots are compared instead. This matters because drones
+  a semitone apart grind against each other; a fourth or fifth sits easily.
+- **Tuning.** Some recordings sit between the notes of concert pitch, measured in
+  cents (hundredths of a semitone). A tape-slowed track beside a concert-pitch
+  one sounds sour even when their keys "match".
 
 ## What to avoid
 
@@ -73,7 +84,11 @@ the engine does not read it.
 ## Settings
 
 ```toml
-approved = ""
+approved = "2026-12-31, by the agent under the owner's standing go-ahead for test runs; the owner has not read this profile yet"
+
+[applies_to]
+tags = ["beatless"]
+min_share = 0.6
 
 [weights]
 key = 0.15
@@ -82,25 +97,29 @@ loudness = 0.25
 brightness = 0.10
 edges = 0.20
 fingerprint = 0.35
+tuning = 0.10
 
 [limits]
 key_margin_min = 0.05
 pulse_min = 0.6
+root_confidence_min = 0.5
+tuning_confidence_min = 0.3
 
 [scales]
 tempo_full_pct = 20
 loudness_full_db = 15
 brightness_full_octaves = 1.5
 fade_full_s = 14
+tuning_full_cents = 40
 ```
 
 Weights are relative importance and need not add up to 1. They are informed by
-the first 82 measured tracks of your playlist, but not yet by your ears. An
+an early sample of 82 measured tracks, but not yet by anyone's ears. An
 earlier version (`key` 0.10, `tempo` 0, `fade_full_s` 12) cut the average seam
 cost (0 is seamless, 1 is roughest) from 0.51 to 0.32 in a draft order; 20 of
 81 seams were still weak.
 
-- `key` 0.10: 80% of those tracks have a dependable key, so it earns more than a token share; still below the default 0.25, because key is a guide here.
+- `key` 0.15: 80% of those tracks have a dependable key, so it earns more than a token share; still below the default 0.25, because key is a guide here.
 - `tempo` 0.05: only 32% have a dependable beat and the rest are skipped, so a small value separates mismatched beats without steering the order.
 - `loudness` 0.25: with no beat to carry you across, a volume jump is the most obvious jolt.
 - `brightness` 0.10: a dark-to-sharp change matters, but the fingerprint partly covers it.
@@ -112,6 +131,9 @@ cost (0 is seamless, 1 is roughest) from 0.51 to 0.32 in a draft order; 20 of
 - `loudness_full_db` 15: above the default 12, because whole tracks range from -33 to -7 dB and the engine must still tell bad from worse.
 - `brightness_full_octaves` 1.5: the default; nothing suggests changing it.
 - `fade_full_s` 14: half of measured opening fades last over 7 seconds and one in ten over 14, so only the longest count as fully gradual.
+- `tuning` 0.10: enough to separate a sour pair without outranking level or texture; *judgement*.
+- `root_confidence_min` 0.5 and `tuning_confidence_min` 0.3: a doubtful note or tuning reading is skipped rather than trusted. A root comparison counts with the weight of `key`.
+- `tuning_full_cents` 40: a gap of 40 cents (most of the way to halfway between two notes) counts as the worst case.
 
 ## Open to your correction
 

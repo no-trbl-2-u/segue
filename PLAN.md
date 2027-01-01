@@ -15,7 +15,9 @@ playlist").
 | Budget | $0 beyond the Claude subscription: free local tools only |
 | Shape | Mood chapters first. Inside a chapter, DJ ordering: same or neighbouring key, similar vibe, similar tempo |
 | Chapters | The agent proposes them from measured sound; the owner renames, merges and moves |
-| Sound profiles | One file per kind of music, saying how it is sequenced. A playlist cannot be ordered until a profile fits it and the owner has approved that profile |
+| Sound profiles | One file per kind of sound, saying how it is sequenced, keyed to tags. Only a draft order is possible until the owner has approved every profile in use |
+| Describing tracks | Tags, not genre |
+| Choosing rules | Only after measuring and tagging, never from titles or a guessed genre |
 | Listening | In order from a random starting point, so every neighbouring pair counts and no track is "the opener" |
 | Numbered series | Free to scatter |
 | Long tracks | Over 15 minutes (a setting) parked at the end, ordered among themselves by the same rules |
@@ -26,21 +28,31 @@ playlist").
 
 ## Terms
 
+- **Tag:** a short word describing a track. It comes from its measurements
+  (measured), its fingerprint against the fixed vocabulary in `tags.toml`
+  (sound), the uploader's YouTube tags (source) or the owner (owner).
 - **Sound fingerprint:** a list of numbers describing a track's texture and
   mood. Tracks that sound alike have similar numbers.
 - **Seam:** the join between two neighbouring tracks.
 - **Seam cost:** a score for one seam. It compares the last 20 seconds of a
   track with the first 20 seconds of the next on key relation, tempo, loudness
-  jump and fingerprint distance. Lower is smoother.
+  and brightness jumps, fades and fingerprint distance, and the two tracks'
+  tuning. Root notes stand in for keys when a key is unclear. Lower is smoother.
 - **Key margin:** how clearly one key beats the runner-up for a track. A low
   margin means the track has no dependable key and key rules are skipped.
 - **Pulse:** how strongly a beat is present. Low pulse means tempo rules are
   skipped.
-- **Sound profile:** a file describing how one kind of music is sequenced:
+- **Root:** the note a passage rests on.
+- **Mode:** which of seven scales is used around the root.
+- **Tuning offset:** how far a recording sits from standard pitch, in cents
+  (hundredths of a semitone).
+- **Distinctive tags:** the tags a chapter has more often than the playlist as a
+  whole.
+- **Sound profile:** a file describing how one kind of sound is sequenced:
   what its selectors do, which seam measurements count and how much, and what
   the measurements cannot capture.
 - **Ruling:** an instruction from the owner that the engine must respect, such
-  as a pin, a veto or "keep these two together".
+  as leaving a track out or "keep these two together".
 - **Gate:** a point where nothing continues without the owner's approval.
 
 ## Architecture
@@ -50,7 +62,8 @@ owner  <->  DJ agent (Claude Code, following the dj skill)
                  |  runs
                  v
             segue engine (Python, this PC)
-            ingest -> measure -> describe -> suggest -> chapters -> order -> report -> apply / restore
+            ingest -> measure -> tag -> describe -> chapters -> order -> report -> apply / restore
+            (suggest finds new tracks when wanted)                              |
                  |                                                              |
             cache/audio, data/                                           YouTube API
 ```
@@ -59,11 +72,13 @@ What gets built:
 
 | Part | Where | Purpose |
 | --- | --- | --- |
-| Engine commands | `src/segue/` | `ingest`, `measure`, `describe`, `suggest`, `chapters`, `order`, `report`, `apply`, `restore` |
+| Engine commands | `src/segue/` | `ingest`, `measure`, `tag`, `describe`, `suggest`, `chapters`, `order`, `report`, `apply`, `restore` |
+| Tag vocabulary | `tags.toml` | Tag thresholds and the sound tags |
 | The skill | `.claude/skills/dj/SKILL.md` | The whole workflow: intake questions, when to run which command, the three gates, how to research a genre, how to explain a proposal |
-| Sound profiles | `profiles/<name>.md` | Prose for the agent plus a block of seam-cost weights the engine reads |
+| Sound profiles | `profiles/<name>.md` | Prose for the agent plus a block of seam-cost weights, and the tags it applies to, that the engine reads |
 | Playlist data | `data/playlists/<id>/` | `playlist.json`, `chapters.json`, `proposal.json`, `rulings.json`, `log.md`, `snapshots/` |
-| Track data | `data/tracks/<video id>.json` | Measurements, shared by every playlist that contains the track |
+| Track data | `data/tracks/<video id>.json` | Names, measurements and tags, shared by every playlist that contains the track |
+| Audio | `cache/audio/`, with `index.json` | Downloaded audio; the index maps video ids to file names |
 
 This architecture keeps progress in the conversation and enforces gates by
 instruction. Two cheap guards offset that:
@@ -84,10 +99,10 @@ instruction. Two cheap guards offset that:
 | Measuring with librosa on Windows, Python 3.12 | Works: `spikes/measure_one.py` reported key, tempo, loudness and brightness for whole, intro and outro |
 | YouTube API allowance | 10,000 units a day, resetting at midnight Pacific. A playlist insert, move or delete costs 50; a list call costs 1. Search is capped at 100 calls a day |
 | Google sign-in in test mode | The saved sign-in expires after 7 days |
-
 | Fingerprint model | CLAP (`laion/clap-htsat-unfused`) runs on this PC's processor: about 1 second per track, 19 seconds to load, about 1.4 GB of memory |
 | Measuring speed | About half a second per minute of audio; peak memory about 1.2 GB |
 | Ordering speed | 165 tracks are grouped, ordered and reported in under 5 seconds |
+| Write-back on YouTube | On a private 20-track copy: create, dry run, reorder, interrupted run and resume, removal, addition and restore all worked |
 
 ## Status (2026-12-31)
 
@@ -95,21 +110,25 @@ Everything through phase 8 is built. What "built" means differs by part:
 
 | Part | State |
 | --- | --- |
-| `ingest`, `measure`, `describe` | Run on the real liminal playlist: 165 listed, 165 cached, 165 measured |
-| `chapters`, `order`, `report` | Run on the real playlist: 10 chapters, 158 tracks sequenced, 7 parked; average seam cost 0.33 against 0.49 in the current order; 45 weak seams. A draft proposal and `report.md` exist in `data/`. Draft means no proposal code, because no profile is approved yet. Chapters are unnamed and unreviewed |
-| What the measurements say | 75% of tracks have a dependable key; 22% have a dependable tempo, so tempo is skipped at most seams, as expected for this music |
-| Sound profiles | `default.md` and `ambient-drone.md` written, with research notes in `profiles/research/`. **Neither is approved**; approval is the owner's |
-| `apply`, `restore` | Tested against a stand-in for YouTube only. **Never run against a real playlist**: needs the Google setup in `docs/google-setup.md` |
+| `ingest`, `measure`, `tag`, `describe` | Run on the real liminal playlist: 165 tracks ingested, renamed, measured with analysis, and tagged |
+| `chapters`, `order`, `report` | Run on the real playlist as a draft. The order awaits the owner's listening |
+| Sound profiles | `default.md` and `beatless.md` written, with research notes in `profiles/research/`. Both carry a provisional approval that the agent recorded for test runs; **the owner has read neither**, and approval is still theirs to give |
+| `apply`, `restore` | Verified on a real copy playlist (see the table above). Not run on the liminal playlist |
 | `suggest` | One live search run; accepting and rejecting candidates tested offline only |
 | `dj` skill | Written; not yet followed by a fresh session (the phase 7 check) |
 | Spotify | Not started |
 
-Unverified until the first real write: which YouTube error codes mean "video
-unavailable", how a playlist set to a non-manual sort order answers, how soon
-a read-back reflects a write, and the sign-in flow itself.
+Still unverified against real YouTube: how it reports a private or deleted
+video, how a playlist not sorted "Manual" answers, a real out-of-quota error,
+and signing in again after 7 days.
 
 ### Known gaps
 
+- Sound tags are limited to two (`organ`, `synth-pad`). Mood and most
+  instrument tags need the owner.
+- `tag --add` and `--drop` take one track per command.
+- No seam term uses mode yet.
+- The real playlist's order is still a draft awaiting the owner's listening.
 - `suggest` needs at least one measured track in the playlist to rank against;
   a playlist started from a described vibe needs anchor tracks first.
 - No ruling sets the sequence of chapters, and a chapter cannot be empty.
@@ -125,7 +144,8 @@ a read-back reflects a write, and the sign-in flow itself.
 
 Each phase ends with a check. A phase is not done until its check passes. The
 code for phases 1 to 8 exists (see Status); the checks that need the owner's
-ears, approval or Google account are still open.
+ears or approval are still open. The phases give the order things were built; in
+use, sound profiles are chosen after measuring and tagging.
 
 ### Phase 0: skeleton (done)
 
@@ -140,20 +160,31 @@ Repository, settings, command-line shell, tests, this plan.
 - Skips tracks already cached, so a stopped run resumes and audio the owner
   downloaded by hand with the same file naming is reused.
 - Records each failed download with its reason.
+- Fetches each track's artist, title, album, year and uploader tags.
+- `--rename` (with `--dry-run` to preview) names cached audio
+  `<artist>--<title>.<ext>`; `--name` stores the owner's correction.
 - Accepts a playlist URL, a name from `segue.local.toml`, or a list of track
   links (for seed tracks).
 - Check: all 165 tracks of the liminal playlist are cached or listed as failed.
 - **Stop condition:** if more than 10% of tracks fail to download, pause and
   find another way to get audio.
 
-### Phase 2: measure
+### Phase 2: measure, tag and describe
 
 `segue measure <playlist>` writes `data/tracks/<video id>.json` per track.
-`segue describe <playlist>` prints a summary the agent reads.
+`segue tag <playlist>` adds tags to each record, and `segue describe <playlist>`
+prints a summary the agent reads.
 
 - Key, key margin, tempo, pulse, loudness and brightness for the whole track,
   the first 20 seconds and the last 20 seconds, using librosa. Audio is decoded
   through ffmpeg.
+- A deeper `analysis` section holds root, mode, tuning offset, dynamics,
+  timbre, rhythm and file facts, with a confidence or "dependable" flag where a
+  value can be doubtful. An ordinary run upgrades older records. The intro and
+  outro are measured on sound: silence at either end is skipped.
+- Tags come in four kinds (see Terms). The owner's are never overwritten. A
+  sound tag is kept in `tags.toml` only if it stays stable when its wording
+  changes.
 - Tracks over the park threshold are measured on their edges and a sample of
   the middle, not end to end.
 - Fingerprint model: test CLAP against a lighter option on the pilot set for
@@ -166,29 +197,35 @@ Repository, settings, command-line shell, tests, this plan.
 
 ### Phase 3: sound profiles and the first research pass
 
-The profile format, and the first profile: `profiles/ambient-drone.md`.
+The profile format, and the first profile: `profiles/beatless.md`.
 
 - A profile has two parts: plain-language guidance (how selectors in this
   genre sequence tracks, what to avoid, what the measurements miss) and a
   weights block the engine reads (how much key, tempo, loudness, brightness
   and fingerprint each count toward seam cost, and the margins below which key
-  and tempo are ignored).
-- Research pass for ambient, drone and neighbouring music, aimed at what the
+  and tempo are ignored). An `applies_to` table lists the tags it applies to.
+- `segue chapters` picks each chapter's profile from its tags and records why;
+  `default.md` is the fallback. `--profile` overrides; `auto` lifts that.
+- Research pass for beatless, slow-moving music, aimed at what the
   pilot's `describe` output shows standard DJ rules cannot cover. Findings go
   into the profile with their sources, so the pass is never repeated.
 - A general DJ profile (`profiles/default.md`) holds the standard rules: key
   neighbours, tempo matching, energy flow.
 - A playlist may use different profiles for different chapters.
-- If a genre needs a measurement the engine lacks, the profile says so and the
+- A new research pass is run when no profile's tags fit a chapter well, or the
+  owner says this music has conventions the rules miss. A profile is never named
+  after a genre guess.
+- If a sound needs a measurement the engine lacks, the profile says so and the
   gap becomes build work.
 - **Gate:** the owner reads and approves each new profile.
-- Check: the owner has approved `ambient-drone.md`.
+- Check: the owner has approved `beatless.md`.
 
 ### Phase 4: chapters, order and report, on the pilot
 
 `segue chapters`, `segue order`, `segue report`.
 
-- Chapters: group by fingerprint; the agent names each group.
+- Chapters: group by fingerprint; the agent proposes each name from the
+  chapter's distinctive tags and artists, and the owner renames.
 - Order: lowest total seam cost inside each chapter, using the chapter's
   profile weights; neighbouring chapters are those closest in sound, joined at
   their best-matching edge tracks.
@@ -221,7 +258,7 @@ owner through rulings.
   164 moves, 8,200 units, inside one day's allowance.
 - After any write, read the playlist back and compare it with the proposal.
 - First test: build a 20-track copy playlist (about 1,050 units), reorder it,
-  restore it.
+  restore it. Done on a private copy (see Status).
 - **Stop condition:** nothing is written to the original playlist until a
   reorder and a restore have both succeeded on the copy.
 - Check: the liminal playlist matches the approved order, confirmed by reading
@@ -237,7 +274,7 @@ One skill that carries the workflow so any fresh session can run it.
   after each.
 - The three gates (profile, each added track, final order) and the proposal
   code rule.
-- The profile gate: how to decide whether an existing profile fits, and how
+- The profile gate: how to check the profile picked by tags, and how
   to run and record a research pass when none does.
 - The progress log, and how to resume from it.
 - How to explain seams and chapters in plain language.

@@ -1,14 +1,15 @@
 """Write-back to YouTube: move planning, snapshots and a thin API client.
 
 The client has five calls (list_items, move_item, delete_item, create_playlist,
-add_item) so tests can swap in a fake. Positions are 0-based; a move is modelled as "remove,
-then insert at position". The API docs do not confirm that, so every write is
+add_item) so tests can swap in a fake. Positions are 0-based; a move is "remove,
+then insert at position" (the docs do not say so; seen live). Every write is
 followed by a read-back.
 """
 
 from __future__ import annotations
 
 import json
+import time
 from bisect import bisect_left
 from collections import Counter
 from collections.abc import Hashable, Sequence
@@ -22,6 +23,10 @@ SCOPES = ["https://www.googleapis.com/auth/youtube"]
 WRITE_UNITS = 50
 DEFAULT_MAX_UNITS = 9000
 _BEFORE_RESTORE = "-before-restore"
+
+
+_RETRY_WAITS = (2, 4, 8, 16)  # seconds
+_READ_WAITS = (2, 4, 8, 16, 30)  # a read right after a write can be stale
 
 
 class Stop(Exception):
@@ -44,8 +49,9 @@ class PlaylistNotFound(YouTubeError):
     pass
 
 
-# Reasons an insert may give for a video that cannot be added. Unconfirmed against the live API.
-_UNAVAILABLE = {"videoNotFound", "failedPrecondition", "forbidden"}
+# Reasons an insert gives for a video that cannot be added. Seen live: HTTP 404
+# videoNotFound for a nonexistent id. Private or blocked videos are untested.
+_UNAVAILABLE = {"videoNotFound"}
 
 
 # --- pure logic ---------------------------------------------------------------
@@ -201,6 +207,12 @@ def latest_snapshot(playlist_id: str) -> Path | None:
     return max(paths, key=lambda p: p.stem, default=None)
 
 
+def removed_since(playlist_id: str, path: Path) -> set[str]:
+    """Videos removed by the apply that took this snapshot, or by any later one."""
+    later = [p for p in snapshot_dir(playlist_id).glob("*.json") if p.stem > path.stem]
+    return {video_id for p in [path, *later] for video_id in store.read_json(p).get("removed", [])}
+
+
 def original_snapshot(path: Path) -> Path:
     """The snapshot holding the order from before the first run of this apply."""
     name = store.read_json(path).get("original")
@@ -290,8 +302,8 @@ def reorder(
         undo = f"To undo: {undo}"
     print(undo)
 
-    def read_back(expected: list[str]) -> None:
-        after = [item["video_id"] for item in client.list_items(playlist_id)]
+    def verify(expected: list[str]) -> None:
+        after = read_back(client, playlist_id, expected)
         if after != expected:
             wrong = sum(a != b for a, b in zip(after, expected)) + abs(len(after) - len(expected))
             raise Stop(f"MISMATCH: after writing, {wrong} positions on YouTube differ from {target_name}.\n{undo}")
@@ -319,12 +331,12 @@ def reorder(
             item = by_key[key]
             client.move_item(playlist_id, item["item_id"], item["video_id"], position)
             done += 1
-        read_back(target + going)
+        verify(target + going)
         if removals:
             for item in removals:
                 client.delete_item(item["item_id"])
                 done += 1
-            read_back(target)
+            verify(target)
     except YouTubeError as error:
         when = " tomorrow" if isinstance(error, QuotaExceeded) else ""
         raise Stop(
@@ -335,6 +347,19 @@ def reorder(
     close_snapshot(snapshot if code else unfinished_snapshot(playlist_id))
     print(f"done: read the playlist back and it matches {target_name}.")
     return skipped
+
+
+def read_back(client, playlist_id: str, expected: list[str]) -> list[str]:
+    """The videos in the playlist, re-read until they match `expected` or we give up.
+
+    YouTube can answer with the old contents for a few seconds after a write.
+    """
+    for wait in (*_READ_WAITS, None):
+        after = [item["video_id"] for item in client.list_items(playlist_id)]
+        if after == expected or wait is None:
+            break
+        time.sleep(wait)
+    return after
 
 
 # --- API client ---------------------------------------------------------------
@@ -371,9 +396,14 @@ class YouTubeClient:
         from googleapiclient.errors import HttpError
 
         try:
-            return request.execute()
-        except HttpError as error:
-            raise _translate(error) from error
+            for wait in (*_RETRY_WAITS, None):
+                try:
+                    return request.execute()
+                except HttpError as error:
+                    # 409: the write was aborted, e.g. just after a playlist is created.
+                    if error.resp.status != 409 or wait is None:
+                        raise _translate(error) from error
+                    time.sleep(wait)
         except (OSError, HTTPException, httplib2.HttpLib2Error, GoogleAuthError) as error:
             raise YouTubeError(f"could not reach YouTube ({type(error).__name__}: {error})") from error
 

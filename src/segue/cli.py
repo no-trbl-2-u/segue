@@ -19,6 +19,7 @@ STAGES: dict[str, str] = {
     "ingest": "read a playlist and download its audio into cache/",
     "measure": "measure key, tempo, loudness, brightness and fingerprint per track",
     "describe": "summarise a playlist's measurements for choosing a sound profile",
+    "tag": "describe each track by tags, from its measurements and sound",
     "suggest": "find, measure and rank candidate tracks",
     "chapters": "group tracks into mood chapters",
     "order": "order tracks inside chapters by seam cost and park long tracks",

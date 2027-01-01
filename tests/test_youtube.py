@@ -69,6 +69,7 @@ def setup(tmp_path, monkeypatch):
     monkeypatch.setenv("SEGUE_DATA_DIR", str(tmp_path))
 
     monkeypatch.setattr(proposal, "is_stale", lambda p: [])
+    monkeypatch.setattr(youtube.time, "sleep", lambda seconds: None)
 
     def make(current, order, excluded=(), draft=False, **options):
         fake = FakeYouTube(current, **options)
@@ -334,6 +335,45 @@ def test_added_flag_is_cleared_after_apply(setup):
     assert not any("added" in t for t in store.load_playlist(PL)["tracks"])
     fake.lists[PL] = [i for i in fake.lists[PL] if i["video_id"] != "n"]  # owner deletes it
     assert apply(fake) == 1 and "n" not in fake.videos()
+
+
+def test_stale_read_back_is_retried(setup):
+    fake = setup(list("abc"), list("cab"))
+    real, calls = fake.list_items, []
+
+    def lagging(playlist_id):
+        calls.append(playlist_id)
+        items = real(playlist_id)
+        return items[::-1] if len(calls) in (2, 3) else items
+
+    fake.list_items = lagging
+    assert apply(fake) == 0
+    assert len(calls) == 4
+
+
+def test_aborted_write_is_retried(monkeypatch):
+    from googleapiclient.errors import HttpError
+
+    monkeypatch.setattr(youtube.time, "sleep", lambda seconds: None)
+    failures = [HttpError(SimpleNamespace(status=409, reason="Conflict"), b"{}")]
+
+    class Request:
+        def execute(self):
+            if failures:
+                raise failures.pop()
+            return {"id": "ok"}
+
+    assert youtube.YouTubeClient(None)._execute(Request()) == {"id": "ok"}
+
+
+def test_restore_of_an_older_snapshot_readds_what_later_applies_removed(setup):
+    fake = setup(list("abcx"), list("cbax"))
+    assert apply(fake) == 0
+    first = youtube.latest_snapshot(PL)
+    fake = setup(fake.videos(), list("abc"), excluded=["x"])
+    assert apply(fake) == 0
+    assert cli.main(["restore", PL, "--snapshot", str(first)]) == 0
+    assert fake.videos() == list("abcx")
 
 
 def test_client_requests_match_the_installed_api():

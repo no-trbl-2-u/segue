@@ -8,6 +8,9 @@ from pathlib import Path
 
 from segue import config, store
 
+# The track record keys that chapters and order read.
+_ORDER_KEYS = ("whole", "intro", "outro", "fingerprint", "duration_s", "sampled",
+               "analysis", "tuning_cents", "tuning_confidence", "tags")
 
 def split(playlist: dict, excluded: set[str], placed: dict[str, str], park_minutes: float) -> dict:
     """Put each video id in one place, keeping the playlist's order."""
@@ -70,8 +73,9 @@ def inputs(playlist_id: str, profile_names: list[str]) -> dict:
     for track in playlist["tracks"]:
         measurement = store.load_measurement(track["video_id"])
         if measurement is not None:
-            measurement.pop("measured_at", None)
-            measurements[track["video_id"]] = measurement
+            # Only what chapters and order read: renaming a track must not stale a proposal.
+            # Tags are included because a chapter's profile is picked from them.
+            measurements[track["video_id"]] = {k: measurement.get(k) for k in _ORDER_KEYS}
     return {
         "playlist": _digest([[t["video_id"], t["duration_s"]] for t in playlist["tracks"]]),
         "chapters": _digest(store.read_json(chapters_path) if chapters_path.exists() else None),

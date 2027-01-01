@@ -1,4 +1,4 @@
-# Sequencing beatless / ambient music: practitioner principles
+# Sequencing beatless, slow-moving music: practitioner principles
 
 Sourcing note: most sources are practitioner blogs, forum posts, and label/streaming help pages. No ambient DJ interview on sequencing was found. Items marked (forum) are anonymous or lightly identified poster advice.
 

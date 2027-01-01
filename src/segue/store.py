@@ -2,8 +2,10 @@
 
 Layout (all under the data directory unless noted):
 
-    cache/audio/<video id>.<ext>            downloaded audio (cache directory)
-    data/tracks/<video id>.json             one Measurement per track, shared by all playlists
+    cache/audio/<video id>.<ext>            audio as first downloaded (cache directory)
+    cache/audio/<artist>--<title>.<ext>     the same file once it has been named
+    cache/audio/index.json                  {video id: file name} for every named file
+    data/tracks/<video id>.json             one record per track, shared by all playlists; see TRACK RECORD
     data/playlists/<playlist id>/
         playlist.json                       see PLAYLIST SCHEMA
         chapters.json, proposal.json, rulings.json, log.md, snapshots/
@@ -21,6 +23,25 @@ PLAYLIST SCHEMA (playlist.json):
       "failed": [{"video_id": "...", "reason": "..."}]
     }
 
+TRACK RECORD (data/tracks/<video id>.json): one flat object that several
+stages add to. Every writer goes through `update_track`, which merges, so a
+stage only ever changes the keys it owns:
+
+    ingest   video_id, url, artist, title, album, year, channel, name_source,
+             audio_file, source_tags, details_at
+    measure  whole, intro, outro, duration_s, sampled, measured_at, fingerprint,
+             the summary keys key, camelot, key_dependable, tempo_bpm,
+             tempo_dependable, loudness_db, brightness_hz, root,
+             root_confidence, mode, mode_dependable, tuning_cents,
+             tuning_confidence,
+             and analysis, analysis_version, measure_version (every value is
+             described in
+             segue/analysis.py)
+    tag      tags, tag_sources, tag_scores, tagged_at
+
+A record counts as measured when it holds any key outside the ingest and tag
+lists above.
+
 Tests point SEGUE_CACHE_DIR and SEGUE_DATA_DIR at temporary folders.
 """
 
@@ -34,6 +55,12 @@ from urllib.parse import parse_qs, urlparse
 from segue import config
 
 _NOT_AUDIO = {".part", ".ytdl", ".json", ".tmp"}
+# Track record keys written by ingest and tag; a record with only these is not measured.
+_NOT_MEASUREMENT = {
+    "video_id", "url", "artist", "title", "album", "year", "channel", "name_source",
+    "audio_file", "source_tags", "details_at",
+    "tags", "tag_sources", "tag_scores", "tagged_at",
+}
 
 
 def cache_dir() -> Path:
@@ -48,8 +75,33 @@ def audio_dir() -> Path:
     return cache_dir() / "audio"
 
 
+def audio_index_file() -> Path:
+    return audio_dir() / "index.json"
+
+
+def audio_index() -> dict[str, str]:
+    """{video id: file name} for audio files that have been given a readable name."""
+    path = audio_index_file()
+    if not path.exists():
+        return {}
+    try:
+        data = read_json(path)
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def audio_path(video_id: str) -> Path | None:
-    """The cached audio file for a track, or None if it is not downloaded."""
+    """The cached audio file for a track, or None if it is not downloaded.
+
+    A named file is found through index.json; a file not yet named is found
+    as <video id>.<ext>.
+    """
+    named = audio_index().get(video_id)
+    if named:
+        path = audio_dir() / named
+        if path.exists():
+            return path
     for path in sorted(audio_dir().glob(f"{video_id}.*")):
         if path.suffix not in _NOT_AUDIO:
             return path
@@ -107,8 +159,8 @@ def load_playlist(playlist_id: str) -> dict:
     return read_json(path)
 
 
-def load_measurement(video_id: str) -> dict | None:
-    """The stored measurement, or None if there is none or the file is unreadable JSON."""
+def load_track(video_id: str) -> dict | None:
+    """The stored record for a track, measured or not; None if absent or unreadable."""
     path = track_file(video_id)
     if not path.exists():
         return None
@@ -117,3 +169,23 @@ def load_measurement(video_id: str) -> dict | None:
     except ValueError:  # covers bad JSON and bad UTF-8
         return None
     return data if isinstance(data, dict) else None
+
+
+def load_measurement(video_id: str) -> dict | None:
+    """The track record if it holds measurements, else None."""
+    record = load_track(video_id)
+    if record is None or not (record.keys() - _NOT_MEASUREMENT):
+        return None
+    return record
+
+
+def update_track(video_id: str, fields: dict) -> dict:
+    """Merge `fields` into the track record and save it. Returns the new record.
+
+    Keys not named in `fields` are kept, so stages do not erase each other's work.
+    """
+    record = load_track(video_id) or {}
+    record.update(fields)
+    record["video_id"] = video_id
+    write_json(track_file(video_id), record)
+    return record

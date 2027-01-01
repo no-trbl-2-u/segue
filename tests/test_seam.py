@@ -81,11 +81,11 @@ def test_edges_and_fingerprint():
 
 def test_zero_weight_and_unjudged():
     only_tempo = profile.parse("p", "```toml\n[weights]\nkey=0\nloudness=0\nbrightness=0\n"
-                                    "edges=0\nfingerprint=0\n```\n")
+                                    "edges=0\nfingerprint=0\ntuning=0\n```\n")
     result = seam.seam(track(outro={"pulse": 0.0}), track(), only_tempo, 1.0)
     assert result["cost"] == 0.5 and result["unjudged"]
     assert result["terms"]["key"] == {"skipped": "not_used"}
-    assert tuple(result["terms"]) == profile.TERMS
+    assert tuple(result["terms"]) == seam.NAMES
 
 
 def test_fingerprint_full():
@@ -123,3 +123,60 @@ def test_matrix_matches_seam_and_stays_in_range():
         for j, b in enumerate(tracks):
             assert costs[i][j] == (0 if i == j else seam.seam(a, b, DEFAULT, full)["cost"])
     assert isinstance(tracks[1]["fingerprint"], list)  # input untouched
+
+
+def edged(root, confidence=0.9, cents=0.0, sure=0.9, video_id="t", key_margin=0.0) -> dict:
+    note = {"root": root, "root_confidence": confidence}
+    return track(video_id=video_id, intro={"key_margin": key_margin},
+                 outro={"key_margin": key_margin}) | {
+        "analysis": {"intro": note, "outro": note},
+        "tuning_cents": cents, "tuning_confidence": sure}
+
+
+@pytest.mark.parametrize("second, gap, cost", [
+    ("C", 0, 0.0), ("C#", 1, 0.9), ("B", 1, 0.9), ("D", 2, 0.6), ("D#", 3, 0.4), ("E", 4, 0.4),
+    ("F", 5, 0.2), ("G", 5, 0.2), ("F#", 6, 1.0),
+])
+def test_root_intervals(second, gap, cost):
+    result = seam.seam(edged("C"), edged(second), DEFAULT, 1.0)
+    term = result["terms"]["root"]
+    assert (term["d"], term["semitones"], term["a"], term["b"]) == (cost, gap, "C", second)
+    assert result["terms"]["key"] == {"skipped": "no_clear_key"}
+
+
+def test_root_takes_the_key_weight():
+    terms = seam.seam(edged("C"), edged("C#"), DEFAULT, 1.0)["terms"]
+    counted = {n: t for n, t in terms.items() if "d" in t}
+    total = sum(DEFAULT.weights["key" if n == "root" else n] for n in counted)
+    assert terms["root"]["share"] == pytest.approx(0.25 * 0.9 / total)
+
+
+def test_root_only_when_key_is_unusable_and_both_roots_are_confident():
+    clear = seam.seam(edged("C", key_margin=0.2), edged("C#", key_margin=0.2), DEFAULT, 1.0)
+    assert clear["terms"]["root"] == {"skipped": "key_used"}
+    unsure = seam.seam(edged("C"), edged("C#", confidence=0.4), DEFAULT, 1.0)
+    assert unsure["terms"]["root"] == {"skipped": "no_clear_root"}
+    silent = seam.seam(track(outro={"loudness_db": -90.0}), edged("C"), DEFAULT, 1.0)
+    assert silent["terms"]["root"] == {"skipped": "silent"}
+    # A's outro and B's intro are what count, not the other edges
+    a = edged("C") | {"analysis": {"outro": {"root": "C", "root_confidence": 0.9}}}
+    b = edged("C") | {"analysis": {"intro": {"root": "F#", "root_confidence": 0.5}}}
+    assert seam.seam(a, b, DEFAULT, 1.0)["terms"]["root"]["d"] == 1.0
+
+
+@pytest.mark.parametrize("first, second, apart", [(49, -49, 2), (0, 45, 45), (-10, 10, 20)])
+def test_tuning_folds_at_a_semitone(first, second, apart):
+    term = seam.seam(edged("C", cents=first), edged("C", cents=second), DEFAULT, 1.0)["terms"]["tuning"]
+    assert term["cents"] == apart
+    assert term["d"] == pytest.approx(min(1, apart / 40))
+
+
+def test_tuning_and_root_skip_reasons():
+    unsure = seam.seam(edged("C"), edged("C", sure=0.2), DEFAULT, 1.0)["terms"]
+    assert unsure["tuning"] == {"skipped": "unsure_tuning"}
+    old = seam.seam(track(outro={"key_margin": 0.0}), track(), DEFAULT, 1.0)
+    assert old["terms"]["root"] == old["terms"]["tuning"] == {"skipped": "missing"}
+    assert 0 <= old["cost"] <= 1
+    off = profile.parse("p", "```toml\n[weights]\nkey = 0\ntuning = 0\n```\n")
+    terms = seam.seam(edged("C"), edged("C#"), off, 1.0)["terms"]
+    assert terms["root"] == terms["tuning"] == {"skipped": "not_used"}

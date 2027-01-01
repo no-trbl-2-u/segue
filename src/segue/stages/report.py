@@ -7,7 +7,7 @@ from collections import Counter
 from segue import profile as profiles
 from segue import proposal as proposals
 from segue import rulings, store
-from segue.seam import camelot
+from segue.seam import NAMES, camelot
 
 
 def add_arguments(parser) -> None:
@@ -18,7 +18,7 @@ def reason(seam: dict, a: str = "A", b: str = "B") -> str:
     """Why a seam costs what it does; `a` and `b` name the first and second track."""
     if seam.get("unjudged"):
         return "Nothing could be compared here."
-    counted = [(name, seam["terms"][name]) for name in profiles.TERMS
+    counted = [(name, seam["terms"][name]) for name in NAMES
                if "d" in seam["terms"].get(name, {})]
     if not counted:
         return "Nothing could be compared here."
@@ -44,6 +44,15 @@ def _phrase(name: str, term: dict, a: str, b: str) -> str:
         keys = f"({before.rsplit(' (', 1)[0]} into {after.rsplit(' (', 1)[0]})"
         clash = "are only loosely related" if term["d"] < 0.5 else "clash"
         return f"their keys {clash} {keys}"
+    if name == "root":
+        if not term["semitones"]:
+            return f"they sit on the same root note ({before})"
+        gap = {1: "a semitone", 2: "a whole tone"}.get(term["semitones"],
+                                                       f"{term['semitones']} semitones")
+        return f"both are held tones {gap} apart ({before} into {after})"
+    if name == "tuning":
+        return (f"{b} is tuned about {term['cents']:.0f} cents (hundredths of a semitone) away "
+                f"from {a}")
     if name == "tempo":
         return f"the speed changes ({before:.0f} to {after:.0f} beats per minute)"
     return "they have a different overall texture and mood"
@@ -105,6 +114,7 @@ def render(proposal: dict, playlist: dict, measurements: dict, rulings_data: dic
     position = {video_id: n for n, video_id in enumerate(proposal["order"], 1)}
     after = {s["from"]: s for s in proposal["seams"]}
     sections = [(c["name"], c["profile"], c["tracks"]) for c in proposal["chapters"]]
+    standout = [", ".join(c.get("distinctive_tags") or []) for c in proposal["chapters"]]
     parked = proposal["parked"]
     in_use = [p for _, p, _ in sections] + ([parked["profile"]] if parked["tracks"] else [])
     loaded = {name: profiles.load(name) for name in sorted(set(in_use))}
@@ -118,9 +128,9 @@ def render(proposal: dict, playlist: dict, measurements: dict, rulings_data: dic
 
     lines += ["## Chapters", ""]
     lines += _table(
-        ["#", "Name", "Tracks", "Minutes", "First track", "Last track", "Profile"],
+        ["#", "Name", "Tracks", "Minutes", "First track", "Last track", "Profile", "Stands out for"],
         [[n, name, len(ids), round(sum(seconds(i) for i in ids) / 60),
-          title(ids[0]), title(ids[-1]), prof]
+          title(ids[0]), title(ids[-1]), prof, standout[n - 1]]
          for n, (name, prof, ids) in enumerate(sections, 1)])
 
     def rows(ids: list[str]) -> list[list]:
@@ -161,6 +171,10 @@ def render(proposal: dict, playlist: dict, measurements: dict, rulings_data: dic
                 unprinted.append(video_id)
     lines += [f"{no_key} tracks have no dependable key and {no_beat} have no dependable beat; those "
               "comparisons were skipped and the rest counted for more.", ""]
+    by_root = sum("d" in s["terms"].get("root", {}) for s in proposal["seams"])
+    if by_root:
+        lines += [f"At {by_root} seams the root notes (the note each passage rests on) were "
+                  "compared in place of keys.", ""]
     if unprinted:
         lines += ["Tracks without a fingerprint (a numeric summary of overall sound):", ""]
         lines += [f"- {_cell(title(i))}" for i in unprinted] + [""]

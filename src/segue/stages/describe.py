@@ -7,7 +7,7 @@ import json
 from collections import Counter
 from statistics import median
 
-from segue import config, store
+from segue import config, store, tags
 
 # A key or tempo counts as dependable at or above these values. Chosen on
 # 2026-12-31 from cached tracks of the liminal playlist, without listening.
@@ -20,6 +20,7 @@ from segue import config, store
 KEY_MARGIN_DEPENDABLE = 0.05
 PULSE_DEPENDABLE = 0.6
 TEMPO_BIN = 20  # bpm
+TOP_TAGS = 15
 WHOLE_FIELDS = {"key", "key_margin", "tempo_bpm", "pulse", "loudness_db", "brightness_hz"}
 
 
@@ -45,6 +46,7 @@ def summarise(playlist: dict, park_minutes: float) -> dict:
         seconds for i, t in tracks.items()
         if (seconds := measured.get(i, {}).get("duration_s") or t.get("duration_s"))
     ]
+    tagged = [r for i in tracks if (r := store.load_track(i) or {}).get("tagged_at")]
     whole = [m["whole"] for m in measured.values()]
     keyed = [w["key"] for w in whole if w["key_margin"] >= KEY_MARGIN_DEPENDABLE]
     tempos = [w["tempo_bpm"] for w in whole if w["pulse"] >= PULSE_DEPENDABLE]
@@ -67,6 +69,8 @@ def summarise(playlist: dict, park_minutes: float) -> dict:
         "loudness_db": _spread([w["loudness_db"] for w in whole]),
         "brightness_hz": _spread([w["brightness_hz"] for w in whole]),
         "duration_minutes": _spread([d / 60 for d in durations]),
+        "tagged": len(tagged),
+        "common_tags": dict(tags.counts(tagged, uploader_tags=False)[:TOP_TAGS]),
     }
 
 
@@ -98,6 +102,11 @@ def _text(s: dict) -> str:
         f"Loudness: {spread('loudness_db', 'dB')} (closer to 0 is louder).",
         f"Brightness: {spread('brightness_hz', 'Hz')} (higher is brighter).",
     ]
+    if s["tagged"]:
+        common = ", ".join(f"{t} ({n})" for t, n in s["common_tags"].items())
+        lines += [f"Tagged: {s['tagged']} of {s['tracks']} tracks.", f"  Most common tags: {common}."]
+    else:
+        lines.append("Tagged: none yet; run `segue tag`.")
     return "\n".join(lines)
 
 

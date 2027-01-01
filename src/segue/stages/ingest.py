@@ -1,18 +1,23 @@
-"""Ingest: list a playlist and download the audio that is not cached yet (PLAN.md phase 1)."""
+"""Ingest: list a playlist, download the audio that is not cached yet (PLAN.md phase 1),
+describe each track, and give the cached files readable names."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from datetime import datetime, timezone
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from segue import store
+from segue import naming, store
 
 _GONE = {"[Private video]", "[Deleted video]", "[Unavailable video]"}
 _STOP = "if more than 10% of tracks fail to download, pause and find another way to get audio."
 _WATCH = "https://www.youtube.com/watch?v="
+_BATCH = 10  # links per yt-dlp process when fetching details
+MAX_SOURCE_TAGS = 20
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -21,6 +26,14 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--tracks", nargs="+", metavar="URL", help="video links that make up a local playlist")
     parser.add_argument("--from", nargs="+", dest="sources", metavar="NAME",
                         help="merge ingested playlists into a local playlist")
+    parser.add_argument("--no-details", action="store_true",
+                        help="do not fetch track details; name from the listing only")
+    renaming = parser.add_mutually_exclusive_group()
+    renaming.add_argument("--rename", action="store_true",
+                          help="only rename cached audio to <artist>--<title>")
+    renaming.add_argument("--name", nargs=3, metavar=("VIDEO_ID", "ARTIST", "TITLE"),
+                          help="only correct one track's name; write an id starting with - as id:-abc")
+    parser.add_argument("--dry-run", action="store_true", help="with --rename, print the changes only")
 
 
 def _yt_dlp(*args: str):
@@ -113,8 +126,176 @@ def _download(video_id: str) -> str | None:
     return None
 
 
+def _ascii(text: str) -> str:
+    return text.encode("ascii", "replace").decode()
+
+
+def _details(info: dict, video_id: str) -> dict:
+    """The record keys taken from yt-dlp's description of one video."""
+    years = [int(str(y)[:4]) for y in (info.get("release_year"), info.get("release_date")) if y]
+    tags = (naming.slug(str(t)) for t in [*(info.get("tags") or []), *(info.get("categories") or [])])
+    return {
+        "url": info.get("webpage_url") or _WATCH + video_id,
+        "album": info.get("album"),
+        "year": min(years, default=None),  # a remaster's year is later than the release date
+        "source_tags": list(dict.fromkeys(t for t in tags if t))[:MAX_SOURCE_TAGS],
+        "details_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+
+
+def _fetch_details(video_ids: list[str]) -> dict[str, dict]:
+    """yt-dlp's description of each video that could be fetched."""
+    found: dict[str, dict] = {}
+    for start in range(0, len(video_ids), _BATCH):
+        batch = video_ids[start:start + _BATCH]
+        print(f"fetching details {start + 1}-{start + len(batch)} of {len(video_ids)}", flush=True)
+        result = _yt_dlp("--no-playlist", "--skip-download", "--dump-json", *(_WATCH + v for v in batch))
+        for line in result.stdout.splitlines():
+            try:
+                info = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(info, dict) and info.get("id") in batch:
+                found[info["id"]] = info
+        errors = result.stderr.splitlines()
+        for video_id in batch:
+            if video_id not in found:
+                mine = [e for e in errors if e.startswith("ERROR:") and video_id in e]
+                reason = _reason("\n".join(mine) or result.stderr)
+                print(_ascii(f"no details for {video_id}: {reason}"), file=sys.stderr, flush=True)
+    return found
+
+
+def _named(track: dict, record: dict, info: dict | None = None) -> dict:
+    """The name keys for a track: kept if already recorded, else derived."""
+    keys = ("artist", "title", "name_source")
+    source = record.get("name_source")
+    if source == "owner" or (source and info is None):
+        return {key: record.get(key) or "" for key in keys}
+    title = track.get("title") or (info or {}).get("title") or ""
+    channel = record.get("channel") or track.get("channel") or ""
+    if title in _GONE:
+        title, channel = "", ""
+    return dict(zip(keys, naming.artist_and_title(title, channel, info)))
+
+
+def _describe_tracks(tracks: dict[str, dict], skip: dict[str, str], fetch: bool) -> None:
+    """Write each track's details, name and current file name to its record."""
+    records = {v: store.load_track(v) or {} for v in tracks if v not in skip}
+    found = _fetch_details([v for v, r in records.items() if not r.get("details_at")]) if fetch else {}
+    for video_id, record in records.items():
+        track, info = tracks[video_id], found.get(video_id)
+        fields: dict = {}
+        if info is not None:
+            channel = info.get("channel") or info.get("uploader") or track.get("channel") or ""
+            fields = {**_details(info, video_id), "channel": channel}
+        elif not record.get("channel"):
+            fields = {"channel": track.get("channel") or ""}
+        fields.setdefault("url", record.get("url") or _WATCH + video_id)
+        fields |= _named(track, {**record, **fields}, info)
+        path = store.audio_path(video_id)
+        if path is not None:
+            fields["audio_file"] = path.name
+        if any(key not in record or record[key] != value for key, value in fields.items()):
+            store.update_track(video_id, fields)
+
+
+def _index() -> dict[str, str]:
+    """The audio index, refusing to continue over one that cannot be read."""
+    path = store.audio_index_file()
+    if not path.exists():
+        return {}
+    index = store.audio_index()
+    if not index and path.read_text(encoding="utf-8", errors="replace").strip() != "{}":
+        raise SystemExit(f"segue: {path} is damaged; repair or move it before renaming.")
+    return index
+
+
+def _move(video_id: str, path: Path, name: str, index: dict[str, str]) -> None:
+    """Rename one audio file so that audio_path finds it at every step, even after a crash."""
+    plain = path.with_name(video_id + path.suffix)
+    target = path.with_name(name)
+    if path != plain:
+        if plain.exists():
+            raise OSError(f"{plain.name} already exists")
+        os.rename(path, plain)
+    if target != plain:
+        if target.exists():
+            raise OSError(f"{name} already exists")
+        index[video_id] = name  # points nowhere until the rename, so <video id>.* is used
+        store.write_json(store.audio_index_file(), index)
+        os.rename(plain, target)
+    elif index.pop(video_id, None) is not None:
+        store.write_json(store.audio_index_file(), index)
+
+
+def _rename(tracks: dict[str, dict], dry_run: bool) -> int:
+    """Give every cached file of these tracks its readable name, in playlist order."""
+    index = _index()
+    folder = store.audio_dir()
+    taken = {p.name.casefold() for p in folder.glob("*")} | {n.casefold() for n in index.values()}
+    renamed = failed = unchanged = undetailed = 0
+    for video_id, track in tracks.items():
+        path = store.audio_path(video_id)
+        if path is None:
+            continue
+        record = store.load_track(video_id) or {}
+        undetailed += not record.get("details_at")
+        fields = _named(track, record)
+        taken.discard(path.name.casefold())
+        name = naming.file_name(fields["artist"], fields["title"], video_id, path.suffix, taken)
+        if name != path.name:
+            print(_ascii(f"{path.name} -> {name}"), flush=True)
+        if not dry_run:
+            try:
+                if name != path.name:
+                    _move(video_id, path, name, index)
+                    renamed += 1
+                else:
+                    unchanged += 1
+                    if name != video_id + path.suffix and index.get(video_id) != name:
+                        index[video_id] = name
+                        store.write_json(store.audio_index_file(), index)
+                store.update_track(video_id, {**fields, "audio_file": name})
+            except OSError as error:
+                failed += 1
+                current = store.audio_path(video_id)
+                name = current.name if current else path.name
+                print(_ascii(f"could not rename {path.name}: {error}"), file=sys.stderr)
+        elif name != path.name:
+            renamed += 1
+        else:
+            unchanged += 1
+        taken.add(name.casefold())
+    verb = "would be renamed" if dry_run else "renamed"
+    print(f"{renamed} {verb}, {unchanged} already named, {failed} failed.")
+    if undetailed:
+        print(f"note: {undetailed} tracks have no details yet; `segue ingest` without --rename fetches them.")
+    return 1 if failed else 0
+
+
+def _correct(tracks: dict[str, dict], video_id: str, artist: str, title: str) -> int:
+    """Store the owner's name for one track and rename its file."""
+    video_id = video_id.removeprefix("id:")
+    if video_id not in tracks:
+        raise SystemExit(f"segue: {video_id} is not in this playlist.")
+    _index()  # fail before recording anything if the index is damaged
+    store.update_track(video_id, {"artist": artist, "title": title, "name_source": "owner"})
+    if store.audio_path(video_id) is None:
+        print("name saved; there is no audio file to rename.")
+        return 0
+    return _rename({video_id: tracks[video_id]}, dry_run=False)
+
+
 def run(args: argparse.Namespace) -> int:
     playlist_id, url = store.resolve_playlist(args.playlist)
+    if args.dry_run and not args.rename:
+        raise SystemExit("segue: --dry-run only goes with --rename.")
+    if args.rename or args.name:
+        tracks = {}
+        for track in store.load_playlist(playlist_id)["tracks"]:
+            tracks.setdefault(track["video_id"], track)
+        return _correct(tracks, *args.name) if args.name else _rename(tracks, args.dry_run)
     path = store.playlist_file(playlist_id)
     previous = store.read_json(path) if path.exists() else {}
 
@@ -171,6 +352,11 @@ def run(args: argparse.Namespace) -> int:
             else:
                 failed[video_id] = reason
                 save()  # keep the reason even if the run is stopped
+
+    by_id: dict[str, dict] = {}
+    for track in tracks:
+        by_id.setdefault(track["video_id"], track)
+    _describe_tracks(by_id, failed, fetch=not args.no_details)
 
     still_missing = sum(store.audio_path(v) is None for v in ids)
     print(

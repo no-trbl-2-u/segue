@@ -1,0 +1,140 @@
+# The tag vocabulary. `segue tag` gives the same tags for the same audio and the
+# same copy of this file, whatever playlist the track is in.
+# `uv run segue tag <playlist>` notices an edit here and tags again.
+
+# Multiplies each cosine before the softmax; higher makes one tag in a group win
+# more clearly.
+scale = 30.0
+
+# Thresholds on the measurements.
+[measured]
+steady_beat_pulse = 0.6      # at or above: steady-beat, below: beatless
+clear_key_margin = 0.05      # at or above: clear-key and the key itself
+quiet_below_db = -24.0
+loud_above_db = -14.0
+dark_below_hz = 500.0
+bright_above_hz = 1200.0
+fade_min_s = 5.0             # at or above: fades-in / fades-out
+hard_edge_below_s = 0.5      # below: hard-start / hard-end
+short_below_s = 90.0         # "long" is segue.toml [order] park_over_minutes
+slow_below_bpm = 90.0        # slow and fast only when the beat is steady
+fast_above_bpm = 140.0
+
+# From the record's `analysis` section. "at or above" / "at or below" the value;
+# each was placed so that a tag marks roughly the outer fifth of a mixed library.
+root_confidence_min = 0.5    # root-<note>; mode-<name> follows mode_dependable
+detuned_cents = 25.0         # detuned, either way from A440 ...
+detuned_confidence_min = 0.5 # ... only if tuning_confidence is present and at or above this
+tonal_harmonic = 0.83        # harmonic_share
+noisy_harmonic = 0.53
+static_evolution = 0.27
+evolving_evolution = 0.61
+sparse_onsets = 0.8          # onsets per second
+busy_onsets = 3.5
+flat_dynamics_db = 8.4
+wide_dynamics_db = 23.0
+bass_heavy_share = 0.76
+thin_bass_share = 0.3
+narrow_stereo = 0.1
+wide_stereo = 0.39
+moving_stability = 0.4       # harmonic_stability: harmony-moving
+still_stability = 0.83       # harmony-still
+silent_start_s = 2.0
+long_tail_s = 5.0
+
+# Sound tags. Each tag is described by several differently worded prompts and its
+# embedding is their normalised mean. Within a group the tags compete, and a
+# track takes up to `pick` of those whose share is at least `min_share`. The
+# `background` entries compete too but are never given out as tags.
+#
+# A tag is kept only if the tracks it lands on stay about the same (Jaccard 0.8
+# or more) when any one prompt of the group is left out, and it lands on no more
+# than 60% of tracks. That shows it is not an accident of wording; it does not
+# show that it is right.
+#
+# Failed, and so kept only as background:
+#   piano, strings, guitar, choir, bells: the tracks changed with the wording
+#   voice, drums, field-recording: (almost) never picked
+# Groups removed because nothing in them passed:
+#   texture: slowed landed on nearly every track; reverb-wash, lo-fi changed
+#     with the wording; glitchy, drone, distorted, tape-hiss, clean never picked
+#   mood: melancholic, dreamy, eerie, sacred, warm, bleak, peaceful, tense all
+#     changed with the wording
+
+[sound.instrument]
+pick = 1
+min_share = 0.3
+
+[sound.instrument.tags]
+organ = [
+    "organ music",
+    "a pipe organ playing",
+    "an organ holding long chords",
+    "a church organ",
+    "an instrumental organ piece",
+]
+synth-pad = [
+    "synthesizer music",
+    "a soft synth pad",
+    "ambient synthesizer chords",
+    "warm analog synthesizer pads",
+    "an electronic synthesizer drone",
+]
+
+[sound.instrument.background]
+piano = [
+    "piano music",
+    "a solo piano playing",
+    "a pianist playing chords on a grand piano",
+    "soft piano keys",
+    "an instrumental piano piece",
+]
+strings = [
+    "string orchestra music",
+    "violins and cellos playing",
+    "bowed strings",
+    "a string ensemble",
+    "an instrumental piece for strings",
+]
+guitar = [
+    "guitar music",
+    "a solo guitar playing",
+    "an acoustic guitar being strummed",
+    "an electric guitar melody",
+    "plucked guitar strings",
+]
+choir = [
+    "choir music",
+    "a choir singing",
+    "many voices singing together",
+    "a choral chant",
+    "a vocal ensemble holding harmonies",
+]
+voice = [
+    "a person speaking",
+    "a person singing",
+    "a song with vocals",
+    "a solo singer",
+    "spoken words",
+]
+drums = [
+    "percussion music",
+    "drum beats",
+    "a drum kit playing a rhythm",
+    "a song with drums",
+    "electronic kick and snare drums",
+]
+bells = [
+    "the sound of bells",
+    "bells ringing",
+    "chimes tinkling",
+    "church bells tolling",
+    "a music box with bell tones",
+]
+field-recording = [
+    "the sound of rain and wind",
+    "a field recording of nature",
+    "birds chirping outdoors",
+    "water flowing",
+    "ambient sounds of an outdoor environment",
+]

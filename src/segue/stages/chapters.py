@@ -7,7 +7,7 @@ import math
 from statistics import median
 from typing import TYPE_CHECKING
 
-from segue import config, profile, proposal, rulings, store
+from segue import config, profile, proposal, rulings, store, tags
 
 if TYPE_CHECKING:
     import numpy as np
@@ -17,6 +17,9 @@ TIE = 0.01
 SPLIT_OVER = 40
 SMALLEST = 5
 FINGERPRINT_SHARE = 0.8
+TOP_TAGS = 5
+# tags that name a note or scale say nothing a chapter can be called after
+PITCH_TAGS = ("root-", "key-", "mode-")
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -28,7 +31,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--move", action="append", metavar="ch03:ID[,ID]", help="the owner's move")
     parser.add_argument("--said", default="", help="the owner's words, stored with --move")
     parser.add_argument("--profile", action="append", metavar="[ch03:|parked:]NAME",
-                        help="set the default, a chapter's or the parked section's profile")
+                        help="set the default, a chapter's or the parked section's profile; "
+                             "'auto' goes back to picking by tags")
     parser.add_argument("--lock", action="append", metavar="ch03", help="protect from --regroup")
     parser.add_argument("--unlock", action="append", metavar="ch03", help="stop protecting")
 
@@ -234,7 +238,8 @@ def _membership(doc: dict, ruled: dict, resolved: rulings.Resolved, split: dict,
         chapter["tracks"] = [i for i in chapter["tracks"] if i in sequenced]
     if regroup:
         named = {r["chapter"] for r in ruled["rulings"] if r["type"] == "chapter"}
-        doc["chapters"] = [c for c in doc["chapters"] if c["locked"] or c["id"] in named]
+        doc["chapters"] = [c for c in doc["chapters"]
+                           if c["locked"] or c["id"] in named or c.get("profile_by") == "owner"]
     have = {i for c in doc["chapters"] for i in c["tracks"]}
     new = sorted((i for i in sequenced - have if i not in resolved.placed), key=position.get)
     if not new:
@@ -279,6 +284,9 @@ def _merge(doc: dict, ruled: dict, value: str) -> bool:
         first["tracks"] += other["tracks"]
         doc["chapters"].remove(other)
     first["locked"] = True
+    chosen = next((c for c in (first, *rest) if c.get("profile_by") == "owner"), None)
+    if chosen:
+        first.update(profile=chosen["profile"], profile_by="owner")
     changed = False
     for r in ruled["rulings"]:
         if r["type"] == "chapter" and r["chapter"] in ids[1:]:
@@ -299,6 +307,76 @@ def _move(doc: dict, ruled: dict, value: str, said: str) -> None:
                 if not r["tracks"]:
                     ruled["rulings"].remove(r)
         rulings.add(ruled, "chapter", [video_id], said, chapter=target)
+
+
+def _migrate(doc: dict) -> None:
+    """Mark the choices an older chapters.json holds, and follow renamed profiles."""
+    def renamed(name: str | None) -> str | None:
+        new = profile.RENAMED.get(name)
+        return new if new and not (profile.profiles_dir() / f"{name}.md").is_file() else None
+
+    old = doc.get("default_profile")
+    if renamed(old):
+        # the old playlist-wide setting was a guess by name; tags decide now
+        doc["default_profile"] = "default"
+        doc.pop("default_profile_by", None)
+        print(f"Profile {old} is now {renamed(old)} and is picked by tags; to use it everywhere, "
+              f"run with --profile {renamed(old)}.")
+    elif old and old != "default":
+        doc.setdefault("default_profile_by", "owner")
+    for chapter in doc["chapters"]:
+        if chapter.get("profile") and "profile_by" not in chapter:
+            chapter["profile_by"] = "owner"
+        chapter["profile"] = renamed(chapter.get("profile")) or chapter.get("profile")
+    if doc.get("parked_profile"):
+        doc.setdefault("parked_profile_by", "owner")
+        doc["parked_profile"] = renamed(doc["parked_profile"]) or doc["parked_profile"]
+
+
+def _set_profile(doc: dict, value: str) -> None:
+    """Record the owner's `--profile` choice; "auto" lifts it."""
+    target, colon, name = value.rpartition(":")
+    chapter = _find(doc, target) if colon and target != "parked" else None
+    auto = name == "auto"
+    if not auto:
+        profile.load(name)
+    if not colon:
+        doc["default_profile"] = "default" if auto else name
+        doc["default_profile_by"] = "auto" if auto else "owner"
+    elif chapter is None:
+        doc["parked_profile"] = None if auto else name
+        doc["parked_profile_by"] = "auto" if auto else "owner"
+    else:
+        chapter["profile"] = None if auto else name
+        chapter["profile_by"] = "auto" if auto else "owner"
+
+
+def _choose(doc: dict, current: str | None, by: str | None, records: list[dict],
+            tagged: bool) -> tuple[str, str, str]:
+    """(profile, who chose it, reason): the owner's choice, else the best fit by tags."""
+    if by == "owner" and current:
+        return current, "owner", "set by hand"
+    if doc.get("default_profile_by") == "owner":
+        return doc["default_profile"], "playlist", "set for the whole playlist"
+    if not tagged:
+        return "default", "auto", "tracks have no tags yet"
+    name, reason = profile.pick(records)
+    return name, "auto", reason
+
+
+def _own_tags(records: list[dict]) -> dict[str, int]:
+    return {tag: n for tag, n in tags.counts(records, uploader_tags=False)
+            if not tag.startswith(PITCH_TAGS)}
+
+
+def distinctive(members: list[dict], everyone: list[dict]) -> list[str]:
+    """The tags most over-represented among `members` compared with the whole playlist."""
+    inside, overall = _own_tags(members), _own_tags(everyone)
+    excess = {tag: n / len(members) - overall.get(tag, 0) / len(everyone)
+              for tag, n in inside.items() if n >= 2}
+    ranked = sorted((tag for tag in excess if excess[tag] > 1e-9),
+                    key=lambda tag: (-round(excess[tag], 9), tag))
+    return ranked[:TOP_TAGS]
 
 
 def _summary(chapter: dict, data: _Tracks, limits: profile.Profile,
@@ -339,6 +417,9 @@ def _line(chapter: dict, titles: dict[str, str]) -> str:
     typical = "; ".join(titles[i] for i in s["typical"])
     text = (f"{chapter['id']}  {chapter['name']}  {s['tracks']} tracks  {loud} dB, {bright} Hz, "
             f"clear key {s['clear_key']}, clear beat {s['clear_beat']}  typical: {typical}")
+    if chapter.get("distinctive_tags"):
+        text += f"  stands out for: {', '.join(chapter['distinctive_tags'])}"
+    text += f"  profile: {chapter['profile']} ({chapter['profile_reason']})"
     return text.encode("ascii", "replace").decode()
 
 
@@ -356,6 +437,7 @@ def run(args: argparse.Namespace) -> int:
         "playlist_id": playlist_id, "features": "measurements", "default_profile": "default",
         "parked_profile": None, "next_chapter": 1, "chapters": [],
     }
+    _migrate(doc)
     ruled = rulings.load(playlist_id)
     titles: dict[str, str] = {}
     position: dict[str, int] = {}
@@ -396,30 +478,39 @@ def run(args: argparse.Namespace) -> int:
         for chapter_id in values or []:
             _find(doc, chapter_id)["locked"] = locked
     for value in args.profile or []:
-        target, colon, name = value.rpartition(":")
-        chapter = _find(doc, target) if colon and target != "parked" else None
-        profile.load(name)
-        if not colon:
-            doc["default_profile"] = name
-        elif chapter is None:
-            doc["parked_profile"] = name
-        else:
-            chapter["profile"] = name
+        _set_profile(doc, value)
 
     doc["chapters"] = [c for c in doc["chapters"] if c["tracks"] or c["locked"]]
-    data = _Tracks(list({i for c in doc["chapters"] for i in c["tracks"]} | set(split["sequenced"])))
+    members = {i for c in doc["chapters"] for i in c["tracks"]}
+    everyone = sorted(members | set(split["sequenced"]) | set(split["parked"]))
+    data = _Tracks(everyone)
     doc["features"] = _Tracks(split["sequenced"]).mode
-    for name in (doc["default_profile"], doc["parked_profile"]):
-        if name:
-            profile.load(name)
+    tagged = any(m.get("tags") for m in data.measurements)
+    if everyone and not tagged:
+        print("No track has tags yet; run `segue tag` first so profiles can be picked by sound.")
+
+    def records(ids) -> list[dict]:
+        return [data.measurements[i] for i in data.rows(ids)]
+
     for chapter in doc["chapters"]:
         chapter["tracks"] = sorted(chapter["tracks"], key=position.get)
-        limits = profile.load(chapter["profile"] or doc["default_profile"])
-        chapter["summary"] = _summary(chapter, data, limits, position)
+        own = records(chapter["tracks"])
+        name, by, why = _choose(doc, chapter.get("profile"), chapter.get("profile_by"), own, tagged)
+        chapter.update(profile=name, profile_by=by, profile_reason=why)
+        chapter["summary"] = _summary(chapter, data, profile.load(name), position)
+        chapter.pop("top_tags", None)
+        chapter["distinctive_tags"] = distinctive(own, data.measurements) if own else []
+    parked = [i for i in everyone if i not in members]
+    name, by, why = _choose(doc, doc.get("parked_profile"), doc.get("parked_profile_by"),
+                            records(parked), tagged)
+    profile.load(name)
+    doc.update(parked_profile=name, parked_profile_by=by, parked_profile_reason=why)
 
     if rewritten or args.move:
         rulings.save(playlist_id, ruled)
     store.write_json(path, doc)
     for chapter in doc["chapters"]:
         print(_line(chapter, titles))
+    if parked:
+        print(f"parked  {len(parked)} tracks  profile: {name} ({why})")
     return 0

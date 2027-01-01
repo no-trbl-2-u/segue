@@ -109,10 +109,10 @@ def fill(video_ids: list[str], force: bool = False) -> int:
         began = time.perf_counter()
         try:
             fingerprint = embed_track(path, audio.duration_of(path))
-            # Read again so a change made while embedding is not overwritten.
-            record = store.read_json(store.track_file(video_id))
-            record["fingerprint"] = fingerprint
-            store.write_json(store.track_file(video_id), record)
+            if store.load_measurement(video_id) is None:
+                raise RuntimeError("its measurement disappeared while embedding")
+            # Merged into the current record, so changes made meanwhile are kept.
+            store.update_track(video_id, {"fingerprint": fingerprint})
         except Exception as error:
             print(f"fingerprint {number}/{len(todo)} {video_id} failed: {error}",
                   file=sys.stderr, flush=True)

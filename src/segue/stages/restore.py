@@ -30,7 +30,7 @@ def run(args: argparse.Namespace) -> int:
         client = youtube.connect()
         items = client.list_items(playlist_id)
         additions, target, added, gone = youtube.plan_restore(
-            items, [item["video_id"] for item in snapshot["items"]], set(snapshot.get("removed", []))
+            items, [item["video_id"] for item in snapshot["items"]], youtube.removed_since(playlist_id, path)
         )
         if gone:
             print("deleted by you since the snapshot; restore does not add them back:")

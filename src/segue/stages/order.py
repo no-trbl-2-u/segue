@@ -314,6 +314,7 @@ def build(playlist_id: str, rulings_data: dict, draft: bool) -> dict:
         "title": playlist.get("title", ""),
         "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "chapters": [{"id": s, "name": info[s]["name"], "profile": names[s],
+                      "distinctive_tags": info[s].get("distinctive_tags", []),
                       "tracks": [ids[i] for i in flat(k)], "mean_cost": mean_cost(s)}
                      for k, s in enumerate(sections) if s != "parked"],
         "parked": {"profile": names["parked"], "tracks": [t for t in path if section_of[t] == "parked"],
