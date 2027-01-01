@@ -24,6 +24,7 @@ STAGES: dict[str, str] = {
     "chapters": "group tracks into mood chapters",
     "order": "order tracks inside chapters by seam cost and park long tracks",
     "report": "write the proposal as a report for review",
+    "progression": "draw the proposal as one page of charts",
     "apply": "write an approved proposal to YouTube",
     "restore": "put a playlist back to a saved snapshot",
 }

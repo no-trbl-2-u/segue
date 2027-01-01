@@ -26,7 +26,8 @@ what has been checked and what is still open.
 You drive it by talking to Claude Code in this folder; the agent follows
 `.claude/skills/dj/SKILL.md`. Writing to YouTube needs a one-time Google
 setup, described in `docs/google-setup.md`. The engine underneath is a
-command-line tool:
+command-line tool (`segue progression <playlist>` draws a proposal as one local page of
+charts):
 
 ```
 uv sync

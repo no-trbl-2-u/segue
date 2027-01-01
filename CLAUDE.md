@@ -37,7 +37,7 @@ uv run pytest           # tests (single process; do not add parallel workers abo
 ## Layout
 
 - `src/segue/` the engine; `cli.py` lists the stages: ingest, measure, tag,
-  describe, suggest, chapters, order, report, apply, restore
+  describe, suggest, chapters, order, report, progression, apply, restore
 - `tags.toml` tag thresholds and sound tags; `profiles/` sound profiles
 - `segue.toml` committed defaults; `segue.local.toml` this PC's playlists
 - `cache/audio/` downloaded audio, named by video id, or `<artist>--<title>`

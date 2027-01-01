@@ -87,6 +87,7 @@ Before any write to the original playlist, two more things must be true: the own
    ```
    uv run segue order <playlist>
    uv run segue report <playlist>
+   uv run segue progression <playlist>   # progression.html: charts of the order, for the owner to look at
    ```
    If a profile is not yet approved, `uv run segue order <playlist> --draft` lets the owner see an order first. Tell them the average seam cost now and before, and the number of weak seams (0.40 or more).
 9. **Review loop** until the owner approves one report.
