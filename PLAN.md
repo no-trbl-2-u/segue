@@ -152,7 +152,7 @@ dry runs name tracks and `apply` prints the units it spent.
   instrument tags need the owner.
 - `tag --add` and `--drop` take one track per command.
 - No seam term uses mode yet.
-- The real playlist's order is still a draft awaiting the owner's listening.
+- The real playlist was reordered on 2027-01-01 at the owner's request (146 moves over two quota days; read-back matched). The owner has not yet judged the order by ear.
 - `suggest` needs at least one measured track in the playlist to rank against;
   a playlist started from a described vibe needs anchor tracks first.
 - No ruling sets the sequence of chapters, and a chapter cannot be empty.
