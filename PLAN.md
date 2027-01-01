@@ -131,7 +131,7 @@ skill, with the owner's decisions delegated for test playlists.
 | --- | --- |
 | Reorder an existing private playlist of 20 in place | Done on YouTube; read-back matched; average seam cost 0.51 to 0.33, 5 weak seams |
 | Create a playlist from a mixed pile of 24 | Done on YouTube; read-back matched; 3 chapters; average seam cost 0.50 to 0.37, 9 weak seams |
-| Grow a playlist from 6 seeds with `suggest` | Blocked: YouTube refused every new download with a bot check after the day's volume. Suggestion quality is still untested |
+| Grow a playlist from 6 seeds with `suggest` | First attempt blocked by YouTube's bot check after the day's download volume; it cleared within about two hours. Then: 9 candidates found, downloaded and ranked; the 4 best fits accepted; done on YouTube with 10 tracks; read-back matched; average seam cost 0.52 to 0.33, 2 weak seams. The fit score put organ pieces at the top and a spoken lecture at the bottom |
 
 What the rounds changed: a private playlist is now listed through the
 signed-in API; a failed lookup no longer blanks titles; `suggest` stops with an
@@ -143,6 +143,8 @@ dry runs name tracks and `apply` prints the units it spent.
 - After many downloads in a day YouTube can refuse new ones with a bot check.
   It usually clears in hours. The opt-in `cookies_from_browser` setting in
   `segue.local.toml` is the owner's decision.
+- `suggest` can offer a second recording of a piece already in the playlist;
+  nothing detects that two uploads are the same composition.
 - Nobody has judged any order by ear yet. Seam cost went down in every test,
   but whether a lower cost sounds better is unproven.
 
