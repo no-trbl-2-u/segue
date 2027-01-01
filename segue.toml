@@ -4,6 +4,12 @@
 [measure]
 edge_seconds = 20        # length of the intro and outro windows compared at a seam
 
+[ingest]
+# Off by default. If YouTube asks this computer to "confirm you're not a bot", the
+# owner may set this in segue.local.toml to let yt-dlp use their browser's YouTube
+# login, which ties the downloads to their account:
+# cookies_from_browser = "firefox"
+
 [order]
 park_over_minutes = 15   # longer tracks go to the end of the playlist
 
