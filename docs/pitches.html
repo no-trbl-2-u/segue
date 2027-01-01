@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>segue: three ways to make it better</title>
+<style>
+  :root {
+    --bg: #f5f5f2; --panel: #ffffff; --ink: #1d1c1a; --quiet: #5f5c55; --line: #d9d6cd; --arrow: #8a867c;
+    --you: #9a4a06; --you-bg: #fdf1de;
+    --engine: #0b665f; --engine-bg: #e0f2ef;
+    --yt: #a81b1b; --yt-bg: #fce7e7;
+    --pick: #1d4ed8; --pick-bg: #e8effd;
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #15161a; --panel: #1e2026; --ink: #ecebe7; --quiet: #aeaba3; --line: #393c46; --arrow: #817e77;
+      --you: #f5b96b; --you-bg: #372a17;
+      --engine: #6bd6ca; --engine-bg: #12302d;
+      --yt: #ffa3a3; --yt-bg: #3d1d1f;
+      --pick: #93b2ff; --pick-bg: #1d2844;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+    font: 15.5px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1280px; margin: 0 auto; padding: 36px 20px 56px; }
+  h1 { font-size: clamp(27px, 5vw, 40px); line-height: 1.15; letter-spacing: -.015em; margin: 0 0 10px; }
+  h2 { font-size: 22px; line-height: 1.25; margin: 0; }
+  h3 { font-size: 14px; margin: 0 0 3px; }
+  p { margin: 0; }
+  code { white-space: nowrap; }
+  .lead { color: var(--quiet); font-size: 17px; max-width: 68ch; }
+
+  /* first-run facts */
+  .facts { display: grid; grid-template-columns: 1fr 1.6fr 1fr; margin: 26px 0 0; padding: 0; list-style: none;
+    border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+  .facts li { padding: 14px 22px; border-left: 1px solid var(--line); font-size: 14px; color: var(--quiet); }
+  .facts li:first-child { border-left: 0; padding-left: 0; }
+  .facts li:last-child { padding-right: 0; }
+  .facts b { display: block; color: var(--ink); font-size: 24px; line-height: 1.2; margin-bottom: 2px; }
+  .facts svg { display: block; width: 100%; max-width: 420px; height: auto; margin: 2px 0 4px; }
+
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 20px; margin: 22px 0 14px; font-size: 13.5px; color: var(--quiet); }
+  .legend span::before { content: ""; display: inline-block; width: 13px; height: 13px; border-radius: 4px;
+    margin-right: 7px; vertical-align: -2px; border: 1.5px solid currentColor; }
+  .legend .k-you::before { color: var(--you); background: var(--you-bg); }
+  .legend .k-engine::before { color: var(--engine); background: var(--engine-bg); }
+  .legend .k-yt::before { color: var(--yt); background: var(--yt-bg); }
+
+  /* three pitches, rows lined up across columns */
+  .cols { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 20px; }
+  .col { display: grid; grid-template-rows: subgrid; grid-row: span 7; row-gap: 0;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 20px 20px 6px; }
+  .col.pick { border: 2px solid var(--pick); padding: 19px 19px 5px; }
+  .head { padding-bottom: 14px; }
+  .first { font-size: 13.5px; color: var(--quiet); margin-top: 4px; }
+  .pick .first { color: var(--pick); font-weight: 650; }
+  .part { padding: 13px 0; border-top: 1px solid var(--line); font-size: 14.5px; }
+  .flow { padding: 16px 0 18px; border-top: 1px solid var(--line); }
+  .flow svg { display: block; width: 100%; max-width: 360px; height: auto; margin: 0 auto; }
+  @media (max-width: 1020px) {
+    .cols { grid-template-columns: minmax(0, 640px); justify-content: center; row-gap: 20px; }
+    .col { display: block; }
+  }
+  @media (max-width: 640px) {
+    main { padding: 24px 14px 40px; }
+    .facts { grid-template-columns: 1fr; }
+    .facts li { border-left: 0; border-top: 1px solid var(--line); padding: 12px 0; }
+    .facts li:first-child { border-top: 0; }
+  }
+
+  /* diagrams */
+  svg text { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; fill: var(--ink); text-anchor: middle; }
+  svg .t { font-size: 13.5px; font-weight: 650; }
+  svg .s { font-size: 12px; fill: var(--quiet); }
+  svg .box { stroke-width: 1.5; }
+  svg .you { fill: var(--you-bg); stroke: var(--you); }
+  svg .engine { fill: var(--engine-bg); stroke: var(--engine); }
+  svg .yt { fill: var(--yt-bg); stroke: var(--yt); }
+  svg .wire { fill: none; stroke: var(--arrow); stroke-width: 1.8; }
+  svg .head-a { fill: var(--arrow); }
+  svg .cell { fill: var(--panel); stroke: var(--arrow); stroke-width: 1.2; }
+  svg .hot { fill: var(--you); stroke: var(--you); }
+  svg .solid { fill: var(--engine); stroke: var(--engine); }
+
+  footer { margin-top: 30px; display: grid; grid-template-columns: 1fr 1fr; gap: 20px 44px; }
+  footer h2 { font-size: 18px; margin-bottom: 8px; }
+  footer ul { margin: 0; padding-left: 18px; }
+  footer li { margin-bottom: 3px; }
+  @media (max-width: 760px) { footer { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Three ways to make segue better</h1>
+  <p class="lead">The pipeline now measures, tags, orders and writes back to YouTube. These are the three changes
+  that would improve the result most, in the order I would do them.</p>
+
+  <ul class="facts">
+    <li><b>165 tracks</b>measured and reordered on YouTube in the first real run.</li>
+    <li>
+      <b>0.48 before, 0.30 after</b>
+      <svg viewBox="0 0 420 46" role="img" aria-label="Average seam cost on a scale from 0, smooth, to 1, rough. It moved from 0.48 to 0.30.">
+        <path class="wire" d="M10 16H410"/>
+        <path d="M136 16H199" fill="none" style="stroke: var(--engine); stroke-width: 5"/>
+        <circle cx="202" cy="16" r="6" class="cell" style="stroke-width: 2"/>
+        <circle cx="130" cy="16" r="7" class="solid"/>
+        <text class="s" x="10" y="39" style="text-anchor: start">0 smooth</text>
+        <text class="s" x="130" y="39">after</text>
+        <text class="s" x="202" y="39">before</text>
+        <text class="s" x="410" y="39" style="text-anchor: end">rough 1</text>
+      </svg>
+      Average seam cost: a 0 to 1 score for how rough the join between two neighbouring tracks is.
+    </li>
+    <li><b>Not yet heard</b>Nobody has judged the result by ear.</li>
+  </ul>
+
+  <div class="legend">
+    <span class="k-you">Your turn</span>
+    <span class="k-engine">segue does it</span>
+    <span class="k-yt">Your playlist on YouTube</span>
+  </div>
+
+  <div class="cols">
+
+    <section class="col pick">
+      <div class="head">
+        <h2>1. Calibrate by ear</h2>
+        <p class="first">Recommended first</p>
+      </div>
+      <div class="part">
+        <h3>The problem</h3>
+        <p>Seam cost mixes key, tempo, loudness, brightness, fades, tuning and how alike two tracks sound. How much
+        each one counts (its weight) is a researched guess. The score fell on every test, but nothing has checked
+        that a lower score sounds better to you.</p>
+      </div>
+      <div class="part">
+        <h3>What gets built</h3>
+        <p>A <code>segue audition</code> page. It takes each weak seam and a sample of smooth ones, and cuts a
+        40 second clip for each from audio already on disk: the last 20 seconds of one track into the first 20 of
+        the next. You mark each join good or bad. Your ratings then set the weights, separately for each sound
+        profile (the settings for one kind of music). The page shows which measurements agreed with your ear and
+        which did not.</p>
+      </div>
+      <div class="part">
+        <h3>How you would use it</h3>
+        <p>Listen to about 40 joins, roughly 30 minutes, once per kind of music. Re-order. The order now follows
+        your taste, and later playlists of the same kind start from those weights.</p>
+      </div>
+      <div class="part">
+        <h3>Cost and risk</h3>
+        <p>Moderate build: clip cutting with ffmpeg (an audio tool), a small local page and a simple fit. Risk: 40
+        ratings is little data, so the fit must stay simple and the old weights stay as a fallback.</p>
+      </div>
+      <div class="part">
+        <h3>How we would know it worked</h3>
+        <p>On joins you have not rated, the new score agrees with your good or bad verdicts more often than the old
+        one does.</p>
+      </div>
+      <div class="flow">
+        <svg viewBox="0 0 320 400" role="img" aria-label="Weak and smooth seams become 40 second clips, you rate them, the weights are fitted, and a new order comes out.">
+          <defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path class="head-a" d="M0 0L10 5L0 10z"/></marker></defs>
+          <rect class="box engine" x="20" y="2" width="280" height="50" rx="9"/>
+          <text class="t" x="160" y="24">Pick seams</text>
+          <text class="s" x="160" y="42">all the weak ones, some smooth ones</text>
+          <path class="wire" d="M160 52V78" marker-end="url(#a1)"/>
+
+          <rect class="box engine" x="20" y="80" width="280" height="84" rx="9"/>
+          <text class="t" x="160" y="102">Cut 40 second clips</text>
+          <rect class="solid" x="40" y="114" width="119" height="12" rx="3"/>
+          <rect class="cell" x="161" y="114" width="119" height="12" rx="3"/>
+          <text class="s" x="99" y="148">end of one, 20 s</text>
+          <text class="s" x="221" y="148">start of next, 20 s</text>
+          <path class="wire" d="M160 164V190" marker-end="url(#a1)"/>
+
+          <rect class="box you" x="20" y="192" width="280" height="50" rx="9"/>
+          <text class="t" x="160" y="214">You rate each join</text>
+          <text class="s" x="160" y="232">good or bad</text>
+          <path class="wire" d="M160 242V268" marker-end="url(#a1)"/>
+
+          <rect class="box engine" x="20" y="270" width="280" height="50" rx="9"/>
+          <text class="t" x="160" y="292">Fit the weights</text>
+          <text class="s" x="160" y="310">what counts more, what counts less</text>
+          <path class="wire" d="M160 320V346" marker-end="url(#a1)"/>
+
+          <rect class="box engine" x="20" y="348" width="280" height="50" rx="9"/>
+          <text class="t" x="160" y="370">New order</text>
+          <text class="s" x="160" y="388">follows your ear</text>
+        </svg>
+      </div>
+    </section>
+
+    <section class="col">
+      <div class="head">
+        <h2>2. Tag by example</h2>
+        <p class="first">Your words on every track that fits</p>
+      </div>
+      <div class="part">
+        <h3>The problem</h3>
+        <p>The sound fingerprint (numbers a model makes from the audio) could not name moods or most instruments.
+        Of more than twenty words tried, only two stayed stable when the wording changed. Words like devout, creepy
+        or dreamy have to come from you, and tagging 165 tracks by hand is tedious. The fingerprint is good at
+        "sounds like", though.</p>
+      </div>
+      <div class="part">
+        <h3>What gets built</h3>
+        <p>You tag a handful of tracks with a word. <code>segue tag --like</code> finds the tracks closest in sound
+        to those examples and proposes them, each with a confidence (how sure it is). You confirm or reject in
+        batches, and rejections sharpen the next proposal. Your words become chapter names (a chapter is one mood
+        block of the playlist) and can steer grouping: "keep the devout ones together".</p>
+      </div>
+      <div class="part">
+        <h3>How you would use it</h3>
+        <p>Give five examples per word and spend a few minutes confirming. Your own vocabulary then covers the whole
+        playlist.</p>
+      </div>
+      <div class="part">
+        <h3>Cost and risk</h3>
+        <p>Small build, because the fingerprints already exist. Risk: a mood that comes from lyrics or memory, not
+        sound, will not spread well. The confidence on each proposal makes that visible.</p>
+      </div>
+      <div class="part">
+        <h3>How we would know it worked</h3>
+        <p>You accept most of the top proposals for a word, and chapters named with your words read right to you.</p>
+      </div>
+      <div class="flow">
+        <svg viewBox="0 0 320 400" role="img" aria-label="You tag five example tracks with a word, segue finds the nearest tracks by sound, you confirm or reject, rejections loop back, the word lands on every matching track, and chapters follow your words.">
+          <defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path class="head-a" d="M0 0L10 5L0 10z"/></marker></defs>
+          <rect class="box you" x="20" y="2" width="264" height="66" rx="9"/>
+          <text class="t" x="152" y="24">5 example tracks, 1 word</text>
+          <g class="hot"><circle cx="104" cy="47" r="7"/><circle cx="128" cy="47" r="7"/><circle cx="152" cy="47" r="7"/><circle cx="176" cy="47" r="7"/><circle cx="200" cy="47" r="7"/></g>
+          <path class="wire" d="M152 68V90" marker-end="url(#a2)"/>
+
+          <rect class="box engine" x="20" y="92" width="264" height="50" rx="9"/>
+          <text class="t" x="152" y="114">Find the nearest tracks</text>
+          <text class="s" x="152" y="132">closest in sound to your examples</text>
+          <path class="wire" d="M152 142V168" marker-end="url(#a2)"/>
+
+          <rect class="box you" x="20" y="170" width="264" height="50" rx="9"/>
+          <text class="t" x="152" y="192">You confirm or reject</text>
+          <text class="s" x="152" y="210">a batch at a time</text>
+          <path class="wire" d="M284 195H306V117H286" marker-end="url(#a2)"/>
+          <text class="s" x="229" y="160" style="text-anchor: start">rejections</text>
+          <path class="wire" d="M152 220V246" marker-end="url(#a2)"/>
+
+          <rect class="box engine" x="20" y="248" width="264" height="66" rx="9"/>
+          <text class="t" x="152" y="270">Word on every match</text>
+          <g class="hot"><circle cx="56" cy="293" r="7"/><circle cx="80" cy="293" r="7"/><circle cx="104" cy="293" r="7"/><circle cx="128" cy="293" r="7"/><circle cx="152" cy="293" r="7"/><circle cx="176" cy="293" r="7"/><circle cx="200" cy="293" r="7"/><circle cx="224" cy="293" r="7"/><circle cx="248" cy="293" r="7"/></g>
+          <path class="wire" d="M152 314V346" marker-end="url(#a2)"/>
+
+          <rect class="box engine" x="20" y="348" width="264" height="50" rx="9"/>
+          <text class="t" x="152" y="370">Chapters follow your words</text>
+          <text class="s" x="152" y="388">named the way you would say it</text>
+        </svg>
+      </div>
+    </section>
+
+    <section class="col">
+      <div class="head">
+        <h2>3. Small changes stay small</h2>
+        <p class="first">Cheap fixes after you listen</p>
+      </div>
+      <div class="part">
+        <h3>The problem</h3>
+        <p>Every move on YouTube costs 50 units of a 10,000 a day allowance. The first reorder took 146 moves over
+        two days. After listening, you will ask for small fixes ("swap these two", "keep these together"). Today one
+        small ruling (an instruction from you that sticks) can reshuffle a whole chapter. That costs thousands of
+        units again and changes an order you have just learned.</p>
+      </div>
+      <div class="part">
+        <h3>What gets built</h3>
+        <p>An incremental re-order, which starts from the order already on YouTube. Given a new ruling, it keeps
+        every stretch that still satisfies your rulings and only re-solves around the change. Before applying, it
+        shows the moves and units, and offers a cheaper version when one exists: "this fix in 6 moves; the best
+        possible order in 58".</p>
+      </div>
+      <div class="part">
+        <h3>How you would use it</h3>
+        <p>A feedback round costs tens of units, several rounds fit in one day, and the playlist stays familiar
+        between rounds.</p>
+      </div>
+      <div class="part">
+        <h3>Cost and risk</h3>
+        <p>Moderate build: the order solver (the part that works out the order) must learn to stay close to the
+        current order, and needs a comparison view. Risk: staying close can keep a mediocre stretch. The full
+        re-solve stays available.</p>
+      </div>
+      <div class="part">
+        <h3>How we would know it worked</h3>
+        <p>A one seam fix costs under 10 moves, and the average seam cost stays within a small margin of the full
+        re-solve.</p>
+      </div>
+      <div class="flow">
+        <svg viewBox="0 0 320 400" role="img" aria-label="The order on YouTube plus one new ruling. Only the affected stretch is re-solved. A preview shows moves and units for the cheap and best versions. Then you apply.">
+          <defs><marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path class="head-a" d="M0 0L10 5L0 10z"/></marker></defs>
+          <rect class="box yt" x="2" y="2" width="180" height="50" rx="9"/>
+          <text class="t" x="92" y="24">Order on YouTube</text>
+          <text class="s" x="92" y="42">as it is now</text>
+          <rect class="box you" x="196" y="2" width="122" height="50" rx="9"/>
+          <text class="t" x="257" y="24">New ruling</text>
+          <text class="s" x="257" y="42">just one</text>
+          <path class="wire" d="M92 52V66H160V90" marker-end="url(#a3)"/>
+          <path class="wire" d="M257 52V66H160"/>
+
+          <rect class="box engine" x="20" y="92" width="280" height="96" rx="9"/>
+          <text class="t" x="160" y="114">Re-solve one stretch</text>
+          <g class="cell">
+            <rect x="37" y="128" width="18" height="26" rx="3"/><rect x="60" y="128" width="18" height="26" rx="3"/><rect x="83" y="128" width="18" height="26" rx="3"/><rect x="106" y="128" width="18" height="26" rx="3"/>
+            <rect x="198" y="128" width="18" height="26" rx="3"/><rect x="221" y="128" width="18" height="26" rx="3"/><rect x="244" y="128" width="18" height="26" rx="3"/><rect x="267" y="128" width="18" height="26" rx="3"/>
+          </g>
+          <g class="hot"><rect x="129" y="128" width="18" height="26" rx="3"/><rect x="152" y="128" width="18" height="26" rx="3"/><rect x="175" y="128" width="18" height="26" rx="3"/></g>
+          <text class="s" x="80" y="176">stays</text>
+          <text class="s" x="161" y="176">changes</text>
+          <text class="s" x="241" y="176">stays</text>
+          <path class="wire" d="M160 188V214" marker-end="url(#a3)"/>
+
+          <rect class="box you" x="20" y="216" width="280" height="104" rx="9"/>
+          <text class="t" x="160" y="238">Preview, for example</text>
+          <rect class="cell" x="34" y="250" width="121" height="58" rx="6"/>
+          <rect class="cell" x="165" y="250" width="121" height="58" rx="6"/>
+          <text class="t" x="94" y="272">Cheap</text>
+          <text class="s" x="94" y="288">6 moves</text>
+          <text class="s" x="94" y="302">300 units</text>
+          <text class="t" x="225" y="272">Best</text>
+          <text class="s" x="225" y="288">58 moves</text>
+          <text class="s" x="225" y="302">2,900 units</text>
+          <path class="wire" d="M160 320V346" marker-end="url(#a3)"/>
+
+          <rect class="box yt" x="20" y="348" width="280" height="50" rx="9"/>
+          <text class="t" x="160" y="370">Apply to YouTube</text>
+          <text class="s" x="160" y="388">only the moves you saw</text>
+        </svg>
+      </div>
+    </section>
+
+  </div>
+
+  <footer>
+    <div>
+      <h2>Why this order</h2>
+      <p>Pitch 1 decides whether pitches 2 and 3 are refining a good order or a wrong one. So it goes first.</p>
+    </div>
+    <div>
+      <h2>Also worth doing</h2>
+      <ul>
+        <li>Detect two uploads of the same piece.</li>
+        <li>Pace downloads so YouTube does not block the computer.</li>
+        <li>Let you set the sequence of chapters.</li>
+        <li>Use mode (the scale a track is built on, such as Dorian) in the seam cost.</li>
+        <li>Spotify.</li>
+      </ul>
+    </div>
+  </footer>
+</main>
+</body>
+</html>
